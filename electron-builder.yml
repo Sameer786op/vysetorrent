@@ -1,0 +1,55 @@
+appId: app.vyse.torrent
+productName: Vyse Torrent
+copyright: Copyright © 2026 Sameer
+
+directories:
+  buildResources: build
+  output: release
+
+# everything the app needs is bundled into out/ by electron-vite
+files:
+  - out/**
+  - package.json
+asar: true
+
+# the packed torrent engine (npm run engine): resources/engine/vt-engine.exe + its files
+extraResources:
+  - from: resources/engine
+    to: engine
+  # 7-Zip's command line for unpacking (npm run 7zip): 7z.exe, 7z.dll, License.txt
+  - from: resources/7zip
+    to: 7zip
+
+# .torrent files open here (Windows lists it under "Open with"; the user picks the default)
+fileAssociations:
+  - ext: torrent
+    name: Torrent file
+    description: BitTorrent file
+    role: Editor
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+  icon: build/icon.png
+  executableName: VyseTorrent
+  artifactName: VyseTorrent-Setup-${version}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Vyse Torrent
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+
+# updates: the installed app looks for newer releases here (src/main/updater.ts) through
+# latest.yml. Releases are uploaded by hand (gh release create), so builds never publish by
+# themselves.
+publish:
+  provider: github
+  owner: Sameer786op
+  repo: vysetorrent
+  releaseType: release

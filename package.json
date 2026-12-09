@@ -1,0 +1,52 @@
+{
+  "name": "vysetorrent",
+  "productName": "Vyse Torrent",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Vyse Torrent: a fast torrent app for Windows, tuned for speed out of the box.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:engine": "engine\\.venv\\Scripts\\python.exe -m pytest engine/tests -q -p no:cacheprovider -W ignore::DeprecationWarning",
+    "icons": "electron scripts/make-icons.mjs",
+    "engine": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-engine.ps1",
+    "7zip": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/get-7zip.ps1",
+    "dist:win": "npm run engine && electron-vite build && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "@fontsource-variable/manrope": "5.3.0",
+    "@fontsource-variable/sora": "5.3.0",
+    "@tailwindcss/vite": "4.3.3",
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "electron": "44.9.3",
+    "electron-builder": "26.18.0",
+    "electron-vite": "5.0.0",
+    "lucide-react": "1.61.0",
+    "motion": "12.43.0",
+    "playwright-core": "1.64.1",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "tailwindcss": "4.3.3",
+    "typescript": "5.9.3",
+    "vite": "7.3.7",
+    "vitest": "4.1.12",
+    "zustand": "5.0.16"
+  },
+  "author": "Sameer",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sameer786op/vysetorrent.git"
+  }
+}

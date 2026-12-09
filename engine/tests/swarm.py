@@ -1,0 +1,157 @@
+"""Helpers for offline swarm tests: make torrents from scratch files and seed them on 127.0.0.1."""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+import libtorrent as lt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ENGINE = os.path.join(os.path.dirname(HERE), "vt_engine.py")
+
+
+def make_files(root: str, spec: dict[str, int], seed: int = 1) -> None:
+    """spec: relative path -> size in bytes. Content is pseudo-random but repeatable."""
+    import random
+    rnd = random.Random(seed)
+    for rel, size in spec.items():
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            left = size
+            while left > 0:
+                n = min(left, 1 << 20)
+                f.write(rnd.randbytes(n))
+                left -= n
+
+
+def make_torrent(content: str, out_file: str, piece: int = 256 * 1024, private: bool = False,
+                 trackers: list[str] | None = None) -> str:
+    """Torrent for a file or folder; returns the 40-hex id."""
+    fs = lt.file_storage()
+    lt.add_files(fs, content)
+    flags = lt.create_torrent.v1_only if hasattr(lt.create_torrent, "v1_only") else 0
+    ct = lt.create_torrent(fs, piece, flags=flags)
+    for t in trackers or []:
+        ct.add_tracker(t)
+    if private:
+        ct.set_priv(True)
+    lt.set_piece_hashes(ct, os.path.dirname(os.path.abspath(content)))
+    data = lt.bencode(ct.generate())
+    with open(out_file, "wb") as f:
+        f.write(data)
+    ti = lt.torrent_info(out_file)
+    return str(ti.info_hashes().get_best())
+
+
+class Seeder:
+    """A plain libtorrent session that seeds one torrent on 127.0.0.1."""
+
+    def __init__(self, torrent_file: str, content_parent: str, upload_limit: int = 0):
+        s = {
+            "listen_interfaces": "127.0.0.1:0",
+            "enable_dht": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False,
+            "allow_multiple_connections_per_ip": True,
+            "alert_mask": 0,
+        }
+        self.ses = lt.session(s)
+        atp = lt.add_torrent_params()
+        atp.ti = lt.torrent_info(torrent_file)
+        atp.save_path = content_parent
+        atp.flags |= lt.torrent_flags.seed_mode
+        self.h = self.ses.add_torrent(atp)
+        if upload_limit:
+            # session limits skip peers on the local network; a torrent's own limit does not
+            self.h.set_upload_limit(upload_limit)
+        deadline = time.time() + 10
+        while not self.ses.is_listening() and time.time() < deadline:
+            time.sleep(0.05)
+        self.port = self.ses.listen_port()
+
+    def close(self) -> None:
+        self.ses.pause()
+        del self.h
+        del self.ses
+
+
+class EngineProc:
+    """The real engine as a child process, spoken to over JSON lines."""
+
+    def __init__(self, state: str, *extra: str, python: str | None = None, local: bool = True):
+        self.p = subprocess.Popen(
+            [python or sys.executable, "-I", ENGINE, "--state", state, *(["--local-only"] if local else []), *extra],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.events: queue.Queue = queue.Queue()
+        self.req = 0
+        self.last_status: dict = {}
+        self.stderr: list[str] = []
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._err, daemon=True).start()
+        self.ready = self.wait("ready", 20)
+
+    def _read(self) -> None:
+        for raw in self.p.stdout:
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if ev["type"] == "status":
+                self.last_status = ev
+            self.events.put(ev)
+
+    def _err(self) -> None:
+        for raw in self.p.stderr:
+            self.stderr.append(raw.decode("utf-8", "replace"))
+
+    def send(self, cmd: str, **kw) -> dict:
+        self.req += 1
+        rid = self.req
+        kw.update(cmd=cmd, req=rid)
+        self.p.stdin.write((json.dumps(kw) + "\n").encode())
+        self.p.stdin.flush()
+        return self.wait("reply", 20, lambda e: e.get("req") == rid)
+
+    def wait(self, kind: str, timeout: float, pred=None) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                ev = self.events.get(timeout=max(0.01, deadline - time.time()))
+            except queue.Empty:
+                break
+            if ev["type"] == kind and (pred is None or pred(ev)):
+                return ev
+        raise TimeoutError(f"no {kind} event in {timeout}s; stderr: {''.join(self.stderr)[-2000:]}")
+
+    def torrent(self, tid: str) -> dict | None:
+        for t in self.last_status.get("torrents", []):
+            if t["id"] == tid:
+                return t
+        return None
+
+    def wait_torrent(self, tid: str, pred, timeout: float) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            t = self.torrent(tid)
+            if t is not None and pred(t):
+                return t
+            time.sleep(0.1)
+        raise TimeoutError(f"torrent {tid} never got there; last: {self.torrent(tid)}; "
+                           f"stderr: {''.join(self.stderr)[-2000:]}")
+
+    def quit(self, timeout: float = 20) -> int:
+        try:
+            self.p.stdin.write(b'{"cmd":"quit","req":-1}\n')
+            self.p.stdin.flush()
+        except OSError:
+            pass
+        return self.p.wait(timeout)
+
+    def kill(self) -> None:
+        self.p.kill()
+        self.p.wait(10)

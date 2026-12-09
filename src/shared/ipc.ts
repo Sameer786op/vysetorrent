@@ -1,0 +1,53 @@
+// IPC channel names, one place for main, preload and tests.
+export const IPC = {
+  appInfo: "app:info",
+  appReady: "app:ready",
+  addOpen: "add:open",
+  navigate: "app:navigate",
+  toast: "app:toast",
+
+  settingsGet: "settings:get",
+  settingsSet: "settings:set",
+  settingsChanged: "settings",
+
+  status: "torrents:status",
+  event: "torrents:event",
+  preview: "torrents:preview",
+  add: "torrents:add",
+  confirm: "torrents:confirm",
+  pause: "torrents:pause",
+  resume: "torrents:resume",
+  remove: "torrents:remove",
+  recheck: "torrents:recheck",
+  reannounce: "torrents:reannounce",
+  files: "torrents:files",
+  setFiles: "torrents:set-files",
+  peers: "torrents:peers",
+  trackers: "torrents:trackers",
+  limits: "torrents:limits",
+  pauseAll: "torrents:pause-all",
+  resumeAll: "torrents:resume-all",
+
+  unpackGet: "unpack:get",
+  unpackUpdate: "unpack:update",
+  unpackCheck: "unpack:check",
+  unpackPassword: "unpack:password",
+  unpackAgain: "unpack:again",
+  unpackSkip: "unpack:skip",
+
+  update: "update",
+  updateGet: "update:get",
+  updateCheck: "update:check",
+  updateInstall: "update:install",
+
+  lineTest: "line:test",
+  lineProgress: "line:progress",
+
+  pickFolder: "dialog:folder",
+  pickTorrent: "dialog:torrent",
+  open: "shell:open",
+  reveal: "shell:reveal",
+  external: "shell:external",
+  copy: "shell:copy",
+  setHandler: "app:set-handler",
+} as const;

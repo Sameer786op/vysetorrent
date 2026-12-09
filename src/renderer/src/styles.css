@@ -1,0 +1,312 @@
+@import "tailwindcss";
+
+@theme {
+  /* Manrope for reading, Sora for titles and big numbers (the Vyse pair) */
+  --font-sans: "Manrope Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Sora Variable", "Manrope Variable", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+
+  /* studio black: a neutral near-black window, solid gray surfaces, thin hairlines */
+  --color-bg: #09090b;
+  --color-panel: rgb(255 255 255 / 0.03);
+  --color-panel-2: rgb(255 255 255 / 0.055);
+  --color-panel-3: rgb(255 255 255 / 0.09);
+  --color-solid: #111113;
+  --color-solid-2: #18181b;
+  --color-solid-3: #202024;
+  --color-line: rgb(255 255 255 / 0.075);
+  --color-line-2: rgb(255 255 255 / 0.13);
+  --color-ink: #fafafa;
+  --color-ink-2: rgb(250 250 250 / 0.72);
+  --color-ink-3: rgb(250 250 250 / 0.5);
+  /* the holographic ramp stays as the Vyse accent: cyan, blue, violet, pink, gold */
+  --color-holo-1: #48f5ff;
+  --color-holo-2: #6f8dff;
+  --color-holo-3: #b45cff;
+  --color-holo-4: #ff62c9;
+  --color-holo-5: #ffe9a3;
+  --color-accent: #a77bff;
+  --color-accent-ink: #c4a8ff;
+  --color-on-holo: #0b0a18;
+  --color-good: #5ff0a8;
+  --color-warn: #ffc76b;
+  --color-bad: #ff7a93;
+  /* on air: live streams being clipped */
+  --color-live: #ff4757;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-pulse-soft: pulse-soft 2.4s ease-in-out infinite;
+  --animate-spin-slow: spin 2.8s linear infinite;
+
+  @keyframes shimmer {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(100%);
+    }
+  }
+  @keyframes pulse-soft {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.55;
+    }
+  }
+}
+
+:root {
+  color-scheme: dark;
+  --holo: linear-gradient(100deg, #48f5ff, #6f8dff 22%, #b45cff 45%, #ff62c9 66%, #ffe9a3 84%, #48f5ff);
+  --holo-soft: linear-gradient(100deg, rgb(72 245 255 / 0.22), rgb(180 92 255 / 0.22), rgb(255 98 201 / 0.22));
+  --sidebar-w: 224px;
+  --rail-w: 68px;
+  --titlebar-h: 40px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-weight: 500;
+    letter-spacing: -0.004em;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
+  }
+
+  input,
+  textarea,
+  select,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+
+  button:not(:disabled),
+  [role="button"],
+  select,
+  summary {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background: rgb(167 123 255 / 0.45);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-holo-1);
+    outline-offset: 2px;
+  }
+
+  /* thin scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.16) transparent;
+  }
+}
+
+@layer components {
+  .drag {
+    -webkit-app-region: drag;
+  }
+  .no-drag {
+    -webkit-app-region: no-drag;
+  }
+
+  /* a solid surface: cards, panels, the editor's columns */
+  .card {
+    background: var(--color-solid);
+    border: 1px solid var(--color-line);
+    border-radius: 16px;
+  }
+
+  /* a raised surface: menus, popovers, dialogs, toasts */
+  .raised {
+    background: var(--color-solid-2);
+    border: 1px solid var(--color-line-2);
+    box-shadow:
+      0 24px 60px -16px rgb(0 0 0 / 0.7),
+      0 0 0 1px rgb(0 0 0 / 0.35);
+  }
+
+  .holo-text {
+    background: var(--holo);
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .holo-bg {
+    background: var(--holo);
+    background-size: 200% 100%;
+  }
+
+  /* a gradient hairline round an element (put on a relative parent) */
+  .holo-ring::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--holo);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .field {
+    background: rgb(255 255 255 / 0.04);
+    border: 1px solid var(--color-line);
+    border-radius: 12px;
+    padding: 9px 12px;
+    outline: none;
+    transition:
+      border-color 0.15s,
+      background 0.15s,
+      box-shadow 0.15s;
+  }
+  .field:hover {
+    border-color: var(--color-line-2);
+  }
+  .field:focus {
+    border-color: rgb(255 255 255 / 0.3);
+    background: rgb(255 255 255 / 0.055);
+    box-shadow: 0 0 0 3px rgb(167 123 255 / 0.18);
+  }
+  .field::placeholder {
+    color: var(--color-ink-3);
+  }
+
+  /* a small heading over a group of controls */
+  .label {
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.005em;
+    color: var(--color-ink-2);
+  }
+
+  /* a placeholder block while something loads: a soft light sweeps across (transform only) */
+  .skeleton {
+    position: relative;
+    overflow: hidden;
+    background: rgb(255 255 255 / 0.05);
+  }
+  .skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.06), transparent);
+    transform: translateX(-100%);
+    animation: vc-sweep 1.5s ease-in-out infinite;
+  }
+
+  .kbd {
+    display: inline-flex;
+    min-width: 20px;
+    height: 20px;
+    align-items: center;
+    justify-content: center;
+    padding: 0 5px;
+    border-radius: 6px;
+    border: 1px solid var(--color-line-2);
+    border-bottom-width: 2px;
+    background: var(--color-solid-3);
+    font-family: var(--font-display);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-ink-2);
+  }
+
+  .scroll-fade {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent);
+  }
+
+  input[type="range"].slider {
+    appearance: none;
+    height: 22px;
+    background: transparent;
+    cursor: pointer;
+  }
+  input[type="range"].slider::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--color-holo-1), var(--color-holo-3) var(--fill, 50%), rgb(255 255 255 / 0.12) var(--fill, 50%));
+  }
+  input[type="range"].slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    margin-top: -5.5px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow:
+      0 0 0 4px rgb(167 123 255 / 0.22),
+      0 2px 8px rgb(0 0 0 / 0.5);
+    transition: transform 0.15s;
+  }
+  input[type="range"].slider:hover::-webkit-slider-thumb,
+  input[type="range"].slider:active::-webkit-slider-thumb {
+    transform: scale(1.15);
+  }
+
+  input[type="color"].swatch {
+    appearance: none;
+    width: 34px;
+    height: 34px;
+    border: none;
+    border-radius: 10px;
+    padding: 0;
+    cursor: pointer;
+    background: none;
+  }
+  input[type="color"].swatch::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+  input[type="color"].swatch::-webkit-color-swatch {
+    border: 1px solid rgb(255 255 255 / 0.25);
+    border-radius: 10px;
+  }
+}
+
+@keyframes vc-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

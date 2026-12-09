@@ -1,0 +1,13 @@
+node_modules/
+out/
+release/
+resources/engine/
+resources/7zip/
+engine/.venv/
+engine/build/
+engine/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+release-old/
