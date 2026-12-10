@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 
 import libtorrent as lt  # noqa: E402
 
-from swarm import make_files, make_torrent  # noqa: E402
+from swarm import FakeSite, make_files, make_torrent, relink  # noqa: E402
 
 MB = 1024 * 1024
 
@@ -96,11 +96,33 @@ def main() -> int:
         ses.add_torrent(atp)
         out["room"] = {"torrent": tfile, "id": tid, "name": zname, "size": os.path.getsize(zpath),
                        "src": os.path.join(zsrc, "Room Test")}
+    # a private torrent from a site that ties its .torrent files to a passkey and a timed web link:
+    # the old file is turned away everywhere, a fresh one (same torrent) works
+    site = FakeSite()
+    sname = "Site Pack.bin"
+    if not os.path.exists(os.path.join(src, sname)):
+        make_files(src, {sname: 5 * MB}, seed=21)
+    sbase = os.path.join(root, "site-base.torrent")
+    sid = make_torrent(os.path.join(src, sname), sbase, piece=64 * 1024, private=True)
+    old = os.path.join(root, "site-old.torrent")
+    fresh = os.path.join(root, "site-fresh.torrent")
+    relink(sbase, old, site.url("/refuse/announce?passkey=old1"), [site.url("/gone/old/Site%20Pack.bin?token=old2")])
+    relink(sbase, fresh, site.url("/ok/announce?passkey=new1"), [site.url("/gone/new/Site%20Pack.bin?token=new2")])
+    atp = lt.add_torrent_params()
+    atp.ti = lt.torrent_info(sbase)
+    atp.save_path = src
+    atp.flags |= lt.torrent_flags.seed_mode
+    ses.add_torrent(atp)
+    out["site"] = {"old": old, "fresh": fresh, "id": sid, "name": sname, "size": 5 * MB, "src": os.path.join(src, sname)}
+
     import time
     while not ses.is_listening():
         time.sleep(0.05)
     port = ses.listen_port()
-    for v in out.values():
+    site.peers = [("127.0.0.1", port)]
+    for k, v in out.items():
+        if k == "site":
+            continue
         v["magnet"] = f"magnet:?xt=urn:btih:{v['id']}&dn={v['name'].replace(' ', '+')}&x.pe=127.0.0.1:{port}"
     out["port"] = port
     print(json.dumps(out), flush=True)

@@ -40,6 +40,13 @@ driven with settings tuned for speed.
 - **Room check:** the Add window shows how much room the drive has, and a download that won't
   fit (or won't have room to unpack) is marked early, instead of stopping at 99% with a full disk.
   One that did stop picks up by itself once there's room again.
+- **Says why it can't start:** a download that every tracker and web link turns away gets a
+  "Can't start" mark, and its details say what each one answered (the tracker's own words, an
+  expired link). A web link that stopped working on a running download is pointed out too.
+- **Fresh .torrent, same download:** adding a `.torrent` (or magnet) for a download already in
+  the list offers its new trackers and web links; the download takes them and keeps what it has.
+  For a private torrent the site's new links replace the old ones (an old passkey or an expired
+  link only gets turned away).
 - **Details:** files with priorities, peers, trackers and a live speed graph for each download.
 - **Updates itself** from this repository's releases.
 

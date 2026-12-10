@@ -31,6 +31,7 @@ const api: VtApi = {
     preview: (source) => ipcRenderer.invoke(IPC.preview, source),
     add: (req) => ipcRenderer.invoke(IPC.add, req),
     confirm: (id, path, priorities) => ipcRenderer.invoke(IPC.confirm, id, path, priorities),
+    refresh: (source) => ipcRenderer.invoke(IPC.refresh, source),
     pause: (ids) => ipcRenderer.invoke(IPC.pause, ids),
     resume: (ids, force) => ipcRenderer.invoke(IPC.resume, ids, force),
     remove: (ids, deleteFiles) => ipcRenderer.invoke(IPC.remove, ids, deleteFiles),

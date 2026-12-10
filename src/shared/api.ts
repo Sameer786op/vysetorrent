@@ -56,6 +56,9 @@ export interface VtApi {
     preview(source: string): Promise<Preview>;
     add(req: AddRequest): Promise<Reply & { id?: string; duplicate?: boolean }>;
     confirm(id: string, path: string, priorities: number[] | null): Promise<Reply>;
+    /** a fresh .torrent or magnet for a download already in the list: it takes the new trackers
+     * and web links and carries on with what it has */
+    refresh(source: string): Promise<Reply & { id?: string; name?: string; trackers?: number; web?: number }>;
     pause(ids: string[]): Promise<Reply>;
     resume(ids: string[], force?: boolean): Promise<Reply>;
     remove(ids: string[], deleteFiles: boolean): Promise<Reply>;

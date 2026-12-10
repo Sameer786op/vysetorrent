@@ -1,9 +1,10 @@
 import { motion } from "motion/react";
-import { AlertTriangle, ArrowDown, ArrowUp, Copy, FolderOpen, Gauge, HardDrive, KeyRound, Layers, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Ban, Copy, FileUp, Link2Off, FolderOpen, Gauge, HardDrive, KeyRound, Layers, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { canUnpackInPlace, type UnpackSet } from "@shared/archives";
 import { bytes, duration, percent, ratio, speed } from "@shared/format";
 import { spaceWords } from "@shared/space";
+import { cantStart, deadLinks } from "@shared/trouble";
 import type { Peer, Torrent, TorrentFile, Tracker } from "@shared/types";
 import { STATE_LABEL, fraction, tone } from "@/lib/look";
 import { joinPath } from "@/pages/Downloads";
@@ -187,6 +188,73 @@ function ArchiveRow({ id, s }: { id: string; s: UnpackSet }) {
 }
 
 /** the drive is short of room for this download, or for unpacking it afterwards */
+/** every source turned the download away: what each said, and what to do */
+function CantStartNotice({ t }: { t: Torrent }) {
+  const c = cantStart(t);
+  if (!c) return null;
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: -6 }}
+      animate={{ opacity: 1, y: 0 }}
+      aria-label="Can't start"
+      className="flex gap-3 rounded-2xl border border-bad/30 bg-bad/8 p-3.5"
+    >
+      <Ban className="mt-0.5 size-4 shrink-0 text-bad" />
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-semibold text-bad">{c.title}</div>
+        <ul className="mt-1.5 flex flex-col gap-1" aria-label="What its sources said">
+          {c.lines.map((l) => (
+            <li key={l} className="text-[12.5px] leading-snug break-words text-ink">
+              {l}
+            </li>
+          ))}
+        </ul>
+        <div className="mt-1.5 text-[12.5px] leading-snug text-ink-2">{c.body}</div>
+        {c.fresh && (
+          <Button className="mt-2.5" size="sm" variant="line" icon={<FileUp className="size-3.5" />} onClick={() => void pickFresh()}>
+            Choose a fresh .torrent
+          </Button>
+        )}
+      </div>
+    </motion.section>
+  );
+}
+
+/** a fresh .torrent for the same download goes through the Add window, which offers its new links */
+async function pickFresh(): Promise<void> {
+  for (const p of await window.vt.dialog.pickTorrent()) actions.add(p);
+}
+
+/** it downloads from people, but its web link (often a site's fast direct one) stopped working */
+function DeadLinkNotice({ t }: { t: Torrent }) {
+  const d = deadLinks(t);
+  if (!d) return null;
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: -6 }}
+      animate={{ opacity: 1, y: 0 }}
+      aria-label="Web link"
+      className="flex gap-3 rounded-2xl border border-warn/30 bg-warn/8 p-3.5"
+    >
+      <Link2Off className="mt-0.5 size-4 shrink-0 text-warn" />
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-semibold text-warn">{d.title}</div>
+        <ul className="mt-1.5 flex flex-col gap-1">
+          {d.lines.map((l) => (
+            <li key={l} className="text-[12.5px] leading-snug break-words text-ink">
+              {l}
+            </li>
+          ))}
+        </ul>
+        <div className="mt-1.5 text-[12.5px] leading-snug text-ink-2">{d.body}</div>
+        <Button className="mt-2.5" size="sm" variant="line" icon={<FileUp className="size-3.5" />} onClick={() => void pickFresh()}>
+          Choose a fresh .torrent
+        </Button>
+      </div>
+    </motion.section>
+  );
+}
+
 function RoomNotice({ t }: { t: Torrent }) {
   const p = useApp((s) => s.space[t.id]);
   if (!p) return null;
@@ -249,6 +317,8 @@ function Overview({ t, samples }: { t: Torrent; samples: { down: number; up: num
   const f = fraction(t);
   return (
     <div className="flex flex-col gap-4">
+      <CantStartNotice t={t} />
+      <DeadLinkNotice t={t} />
       <RoomNotice t={t} />
       <InPlaceNotice t={t} />
       <div className="rounded-2xl border border-line bg-black/20 p-4">

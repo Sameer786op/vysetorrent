@@ -15,6 +15,7 @@ export const IPC = {
   preview: "torrents:preview",
   add: "torrents:add",
   confirm: "torrents:confirm",
+  refresh: "torrents:refresh",
   pause: "torrents:pause",
   resume: "torrents:resume",
   remove: "torrents:remove",

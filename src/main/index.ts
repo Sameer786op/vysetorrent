@@ -9,6 +9,7 @@ import { limitsNow, seedingGoalReached, type GoalReached } from "@shared/limits"
 import { ratio as ratioText, duration } from "@shared/format";
 import { sourceFromArg } from "@shared/magnet";
 import { driveOf } from "@shared/space";
+import { cantStart } from "@shared/trouble";
 import type { AddRequest, EngineState, Reply, RouterKind, SessionInfo, Settings, StatusBatch, Torrent } from "@shared/types";
 import { boostList, refreshBoost } from "./boost";
 import { broadcast } from "./broadcast";
@@ -97,8 +98,31 @@ engine.on("state", (s: EngineState) => {
   }
 });
 
+/** what each stuck download's sources said, logged once per change */
+const stuckSaid = new Map<string, string>();
+
+function noteStuck(torrents: Torrent[]): void {
+  const now = Date.now() / 1000;
+  const seen = new Set<string>();
+  for (const t of torrents) {
+    const c = cantStart(t, now);
+    if (!c) continue;
+    seen.add(t.id);
+    const said = c.lines.join("; ");
+    if (stuckSaid.get(t.id) !== said) log(`can't start ${t.id.slice(0, 8)}: ${said}`);
+    stuckSaid.set(t.id, said);
+  }
+  for (const id of [...stuckSaid.keys()]) {
+    if (seen.has(id)) continue;
+    stuckSaid.delete(id);
+    const t = torrents.find((x) => x.id === id);
+    log(`${id.slice(0, 8)}: no longer stuck (${t ? `${t.state}, ${t.seeds + t.peers} connected` : "removed"})`);
+  }
+}
+
 engine.on("status", (torrents, session) => {
   latest = { torrents, session };
+  noteStuck(torrents);
   pushStatus();
   space.statusChanged(torrents);
   checkSeedingGoals();
@@ -396,10 +420,26 @@ function drainDirect(): void {
   if (!engine.ready) return;
   while (waitingSources.length) {
     const source = waitingSources.shift()!;
-    void engine.request("add", { source, path: settings.value.downloadDir }).then((r) => {
+    void engine.request("add", { source, path: settings.value.downloadDir }).then(async (r) => {
+      if (!r.ok && r.duplicate) {
+        // the same download from a fresh file: it takes the file's new links
+        const f = await refreshLinks(source);
+        const name = latest.torrents.find((t) => t.id === r.id)?.name;
+        const n = f.ok ? Number(f.trackers ?? 0) + Number(f.web ?? 0) : 0;
+        toast(n > 0 ? { title: "Updated with the new links", body: name, tone: "good" } : { title: "Already in your list", body: name, tone: "info" });
+        return;
+      }
       toast(r.ok ? { title: "Added", body: "Downloading into your download folder.", tone: "good" } : { title: "Couldn't add it", body: r.error, tone: "bad" });
     });
   }
+}
+
+/** a fresh .torrent or magnet for a download already in the list (the engine logs what changed,
+ * with no passkeys) */
+async function refreshLinks(source: string): Promise<Reply & { id?: string; name?: string; trackers?: number; web?: number }> {
+  const r = await engine.request("refresh", { source });
+  if (r.ok) log(`fresh links for ${String(r.id).slice(0, 8)}: ${r.trackers} tracker(s), ${r.web} web link(s)`);
+  return r as Reply & { id?: string; name?: string; trackers?: number; web?: number };
 }
 
 function toast(t: Toast): void {
@@ -560,6 +600,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.confirm, (_e, id: string, path: string, priorities: number[] | null) =>
     engine.request("confirm", { id, path, priorities }),
   );
+  ipcMain.handle(IPC.refresh, (_e, source: string) => refreshLinks(source));
   ipcMain.handle(IPC.pause, (_e, list: unknown) => engine.request("pause", { ids: ids(list) }));
   ipcMain.handle(IPC.resume, (_e, list: unknown, force?: boolean) => startAgain(ids(list), !!force));
   ipcMain.handle(IPC.limits, (_e, list: unknown, lim: { down?: number; up?: number }) => {

@@ -390,6 +390,49 @@ try {
   await zdet.getByRole("button", { name: "Close details" }).click();
   await app.evaluate(() => (globalThis.__vt.space.fakeFree = null));
 
+  console.log("a download every source turns away, then a fresh .torrent");
+  await app.evaluate((_, p) => globalThis.__vt.offer(p), seed.site.old);
+  const d6 = page.getByRole("dialog", { name: "Add a torrent" });
+  await d6.getByRole("list", { name: "Files in this torrent" }).waitFor({ timeout: 10_000 });
+  await d6.getByRole("button", { name: "Start download" }).click();
+  await d6.waitFor({ state: "detached", timeout: 5000 });
+  const srow = page.getByRole("listitem", { name: seed.site.name });
+  const stuck = srow.getByRole("button", { name: /^Can't start/ });
+  await stuck.waitFor({ timeout: 40_000 });
+  ok(true, "a private download its tracker refuses and whose web link expired gets a 'Can't start' mark");
+  const logText = () => readFileSync(join(profile, "vysetorrent.log"), "utf8");
+  await until(() => logText().includes(`can't start ${seed.site.id.slice(0, 8)}: 127.0.0.1 (tracker) says`), 5000, "logged");
+  ok(logText().includes("tracker 127.0.0.1 says: Sharing torrent files is not allowed"), "the log has what the tracker said");
+  const sdet = page.getByRole("complementary", { name: "Details" });
+  await until(async () => {
+    await stuck.click({ force: true });
+    await sleep(300);
+    return sdet.innerText().then((t) => t.includes(seed.site.name), () => false);
+  }, 10_000, "its details open");
+  const said = await sdet.getByRole("list", { name: "What its sources said" }).innerText();
+  ok(
+    said.includes("127.0.0.1 (tracker) says “Sharing torrent files is not allowed”") && said.includes("127.0.0.1 (web link): the link has expired (410 Gone)"),
+    "its details say what the tracker said and that the web link expired",
+  );
+  ok(!/passkey=|old1|token=/.test(await sdet.innerText()), "without showing the passkey or the link's token");
+  await sdet.getByRole("button", { name: "Choose a fresh .torrent" }).waitFor({ timeout: 2000 });
+  ok(true, "and offer to choose a fresh .torrent");
+  await shot("18-cant-start");
+  // a fresh file from the site, opened the way Windows hands it over (the file picker is Windows')
+  await app.evaluate((_, p) => globalThis.__vt.offer(p), seed.site.fresh);
+  const d7 = page.getByRole("dialog", { name: "Add a torrent" });
+  await d7.getByLabel("Already in your list").waitFor({ timeout: 10_000 });
+  ok((await d7.innerText()).includes("2 new links"), "the Add window sees the same download and the file's new links");
+  await shot("19-fresh-links");
+  await d7.getByRole("button", { name: "Use the new links" }).click();
+  await d7.waitFor({ state: "detached", timeout: 5000 });
+  await until(() => tor(seed.site.id).then((t) => t?.complete), 60_000, "the refused download finished");
+  ok(readFileSync(join(dl, seed.site.name)).equals(readFileSync(seed.site.src)), "with them it downloads, and the file is whole");
+  ok((await srow.getByRole("button", { name: /^Can't start/ }).count()) === 0, "the mark is gone");
+  const slog = readFileSync(join(profile, "vysetorrent.log"), "utf8");
+  ok(/fresh links for \w{8}: 1 tracker\(s\), 1 web link\(s\)/.test(slog) && !/passkey=|token=/.test(slog), "the log says so, with no passkey or token");
+  await sdet.getByRole("button", { name: "Close details" }).click();
+
   console.log("settings");
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("region", { name: "Speed" }).waitFor();

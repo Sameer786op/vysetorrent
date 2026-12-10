@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { Toast } from "@shared/api";
 import type { UnpackSet } from "@shared/archives";
 import type { SpaceProblem } from "@shared/space";
+import { cantStart } from "@shared/trouble";
 import type { EngineState, SessionInfo, Settings, Torrent, UpdateState } from "@shared/types";
 
 export type Filter = "all" | "downloading" | "seeding" | "done" | "paused" | "problems";
@@ -16,6 +17,7 @@ export interface Sample {
 export const HISTORY = 240;
 
 export function category(t: Torrent): Exclude<Filter, "all"> {
+  if (cantStart(t)) return "problems";
   switch (t.state) {
     case "error":
       return "problems";

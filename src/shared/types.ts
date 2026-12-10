@@ -1,5 +1,6 @@
 // Shapes shared by the main process, the preload and the window.
 import type { UnpackSet } from "./archives";
+import type { Trouble, TroubleSource } from "./trouble";
 
 export type TorrentState =
   | "checking"
@@ -46,6 +47,10 @@ export interface Torrent {
   upLimit: number;
   seedTime: number;
   activeTime: number;
+  /** every source turned it away or can't be reached (only while nothing comes in) */
+  trouble?: Trouble;
+  /** web links of an unfinished download that failed, and what they answered */
+  webFailed?: TroubleSource[];
 }
 
 export interface PortMap {
@@ -110,6 +115,8 @@ export interface Preview {
   private?: boolean;
   comment?: string;
   duplicate: boolean;
+  /** already in the list: how many trackers and web links this file has that it hasn't */
+  newLinks?: number;
 }
 
 export interface Peer {

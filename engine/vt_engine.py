@@ -20,18 +20,20 @@ import threading
 import time
 import traceback
 import warnings
+from urllib.parse import urlsplit
 
 import libtorrent as lt
 
 # session.status() is the cheapest way to read session-wide rates; it is only marked deprecated
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 
 # peer_info::utp_socket (bit 17); the Python bindings leave this flag out
 UTP_SOCKET = int(getattr(lt.peer_info, "utp_socket", 1 << 17))
 
 TICK = 0.5  # seconds between status batches
+TROUBLE_EVERY = 3.0  # seconds between looks at the trackers of a download that gets nothing
 RESUME_EVERY = 60.0  # seconds between resume-data saves of changed torrents
 
 DHT_ROUTERS = ",".join([
@@ -79,6 +81,47 @@ def secs(v) -> int:
         return 0
 
 
+def host_of(url: str) -> str:
+    """The site of a tracker or web link: never its path or query, which can hold a passkey."""
+    try:
+        return urlsplit(url).hostname or "?"
+    except ValueError:
+        return "?"
+
+
+def tracker_state(t: dict) -> dict:
+    """How a tracker answered: working, trying (no answer yet), refused (it said no, with its own
+    reason, or an HTTP error) or unreachable. A tracker has one entry per network adapter; one
+    that works wins, and a refusal says more than an adapter that couldn't reach it."""
+    tried = []
+    for ep in t.get("endpoints", []):
+        for ih in ep.get("info_hashes", []):
+            if not isinstance(ih, dict):
+                continue
+            err = ih.get("last_error")
+            err = err if isinstance(err, dict) else {}
+            if ih.get("fails", 0) or ih.get("start_sent") or ih.get("updating") or err.get("value", 0):
+                tried.append((ih, err))
+    out = {"host": host_of(t["url"]), "state": "trying", "reason": ""}
+    if not tried or all(ih.get("fails", 0) == 0 and not ih.get("start_sent") for ih, _ in tried):
+        return out
+    if any(ih.get("fails", 0) == 0 and ih.get("start_sent") for ih, _ in tried):
+        out["state"] = "working"
+        return out
+    for ih, err in tried:
+        if not ih.get("fails", 0):
+            continue
+        msg = str(ih.get("message") or "")
+        if err.get("category") == "http" and err.get("value", 0):
+            out.update(state="refused", reason=msg, http=int(err["value"]))
+            return out
+        if msg:
+            out.update(state="refused", reason=msg)
+            return out
+    out["state"] = "unreachable"
+    return out
+
+
 def hid(ih) -> str:
     """Stable id of a torrent: the best info-hash as 40 hex characters."""
     return str(ih.get_best())
@@ -105,8 +148,9 @@ def base_settings(port: int, local_only: bool) -> dict:
         "dht_bootstrap_nodes": DHT_ROUTERS,
     }
     if local_only:
-        # tests run whole swarms on 127.0.0.1
+        # tests run whole swarms on 127.0.0.1, trackers and web links too
         s["allow_multiple_connections_per_ip"] = True
+        s["ssrf_mitigation"] = False
     return s
 
 
@@ -191,6 +235,13 @@ class Engine:
         self.stopping = False
         self.listen: dict = {}
         self.portmaps: dict[str, dict] = {}
+        # why a download gets nothing: web links that failed (url -> what they answered), and
+        # a look at its trackers every few seconds while it has no one to download from
+        self.web_fail: dict[str, dict[str, str]] = {}
+        self.trouble: dict[str, tuple[float, dict | None]] = {}
+        self.trouble_since: dict[str, float] = {}
+        # what each tracker last said, so the log gets it once (tid, host) -> (reason, when)
+        self.tracker_said: dict[tuple[str, str], tuple[str, float]] = {}
 
         params = lt.session_params()
         sess_file = os.path.join(state_dir, "session.dat")
@@ -334,7 +385,11 @@ class Engine:
         if state == "queued" and complete:
             state = "seeding"  # a finished torrent waiting for a seed slot
         live = st.num_peers > 0 and not paused
+        trouble = self._trouble(tid) if state in ("downloading", "metadata") and st.num_peers == 0 else self._no_trouble(tid)
+        dead = self._dead_links(tid) if not complete and tid in self.web_fail else None
         return {
+            **({"trouble": trouble} if trouble else {}),
+            **({"webFailed": dead} if dead else {}),
             "id": tid,
             "name": m.get("name") or st.name or tid,
             "state": state,
@@ -369,20 +424,111 @@ class Engine:
             "activeTime": secs(getattr(st, "active_duration", 0)),
         }
 
+    def _no_trouble(self, tid: str) -> None:
+        self.trouble.pop(tid, None)
+        self.trouble_since.pop(tid, None)
+        return None
+
+    def _trouble(self, tid: str) -> dict | None:
+        """For a download with no one to download from: its sources, when every one of them has
+        turned it away or can't be reached (none still trying, none working)."""
+        now = time.time()
+        at, v = self.trouble.get(tid, (0.0, None))
+        if now - at < TROUBLE_EVERY:
+            return v
+        v = None
+        h = self.handles.get(tid)
+        if h is not None and h.is_valid():
+            ours = set(self.boosted.get(tid, []))
+            trackers = [tracker_state(t) for t in h.trackers() if t["url"] not in ours]
+            seeds = list(h.url_seeds())
+            fails = self.web_fail.get(tid, {})
+            for u in list(fails):
+                if u not in seeds:
+                    del fails[u]
+            web = [{"host": host_of(u), "state": "failed" if u in fails else "trying", "reason": fails.get(u, "")}
+                   for u in seeds]
+            stuck = (trackers or web) and all(t["state"] in ("refused", "unreachable") for t in trackers) \
+                and all(w["state"] == "failed" for w in web)
+            if stuck:
+                since = self.trouble_since.setdefault(tid, now)
+                v = {"since": int(since), "trackers": trackers, "web": web}
+            else:
+                self.trouble_since.pop(tid, None)
+        self.trouble[tid] = (now, v)
+        return v
+
+    def _dead_links(self, tid: str) -> list[dict] | None:
+        """The web links of a download that failed (and what they answered), still on it."""
+        h = self.handles.get(tid)
+        fails = self.web_fail.get(tid, {})
+        if h is None or not h.is_valid() or not fails:
+            return None
+        seeds = set(h.url_seeds())
+        out = [{"host": host_of(u), "state": "failed", "reason": r} for u, r in fails.items() if u in seeds]
+        return out or None
+
     # ---- commands
+
+    def _links_of(self, src: str):
+        """The trackers and web links a .torrent file or magnet brings, and its id."""
+        atp = lt.parse_magnet_uri(src) if src.startswith("magnet:") else lt.load_torrent_file(src)
+        tiers = list(atp.tracker_tiers)
+        trackers = [(u, tiers[i] if i < len(tiers) else 0) for i, u in enumerate(atp.trackers)]
+        return hid(atp.info_hashes), trackers, list(atp.url_seeds), atp
+
+    def _new_links(self, tid: str, trackers, web) -> tuple[list, list]:
+        h = self._handle(tid)
+        have_t = {t["url"] for t in h.trackers()}
+        have_w = set(h.url_seeds())
+        return [u for u, _ in trackers if u not in have_t], [u for u in web if u not in have_w]
 
     def cmd_preview(self, c) -> dict:
         src = c["source"]
+        tid, trackers, web, atp = self._links_of(src)
+        dup = tid in self.handles and self.handles[tid].is_valid()
+        # a download already in the list: how many trackers and web links this file would add
+        new = sum(len(x) for x in self._new_links(tid, trackers, web)) if dup else 0
         if src.startswith("magnet:"):
-            atp = lt.parse_magnet_uri(src)
-            tid = hid(atp.info_hashes)
             return {"id": tid, "name": atp.name or "", "magnet": True, "files": None,
-                    "duplicate": tid in self.handles}
-        ti = lt.torrent_info(src)
-        tid = hid(ti.info_hashes())
+                    "duplicate": dup, "newLinks": new}
+        ti = atp.ti
         return {"id": tid, "name": ti.name(), "magnet": False, "total": ti.total_size(),
                 "files": self._files_of(ti), "private": bool(ti.priv()), "comment": ti.comment(),
-                "duplicate": tid in self.handles}
+                "duplicate": dup, "newLinks": new}
+
+    def cmd_refresh(self, c) -> dict:
+        """A fresh .torrent file (or magnet) for a download already in the list: its trackers and
+        web links take over, and what's downloaded stays. A private torrent's links are the
+        site's to give (an old passkey or an expired link only gets refused), so its old ones
+        go; a public torrent keeps them and gains the new ones."""
+        tid, trackers, web, _ = self._links_of(c["source"])
+        h = self._handle(tid)
+        private = bool(self.meta.get(tid, {}).get("private"))
+        new_t, new_w = self._new_links(tid, trackers, web)
+        if private and trackers:
+            h.replace_trackers([{"url": u, "tier": tier} for u, tier in trackers])
+        else:
+            for u, tier in trackers:
+                if u in new_t:
+                    h.add_tracker({"url": u, "tier": tier})
+        if private and web:
+            for u in h.url_seeds():
+                if u not in web:
+                    h.remove_url_seed(u)
+        for u in new_w:
+            h.add_url_seed(u)
+        self.web_fail.pop(tid, None)
+        self._no_trouble(tid)
+        if new_t or (private and trackers):
+            h.force_reannounce(0, -1, lt.torrent_handle.ignore_min_interval)
+        h.save_resume_data(lt.torrent_handle.save_info_dict)
+        self.resume_outstanding += 1
+        self._refresh([tid])
+        log(f"{tid[:8]}: links from a fresh file: {len(new_t)} new tracker(s), {len(new_w)} new web link(s)"
+            f"{' (the old ones dropped: private)' if private and (trackers or web) else ''}")
+        return {"ok": True, "id": tid, "name": self.meta.get(tid, {}).get("name", ""),
+                "trackers": len(new_t), "web": len(new_w)}
 
     def cmd_add(self, c) -> dict:
         src = c["source"]
@@ -523,6 +669,8 @@ class Engine:
         self.refetching.discard(tid)
         self.swap_due.discard(tid)
         self.boosted.pop(tid, None)
+        self.web_fail.pop(tid, None)
+        self._no_trouble(tid)
         self._save_extra()
         try:
             os.remove(self._resume_path(tid))
@@ -885,6 +1033,25 @@ class Engine:
             emit("error", id="", message=a.message())
         elif isinstance(a, lt.performance_alert):
             log(a.message())
+        elif isinstance(a, lt.tracker_error_alert):
+            # once per change of what a tracker says (a host, never its passkey)
+            reason = a.failure_reason() or a.error.message()
+            if "unreachable" in reason:
+                return  # an adapter with no way out (a VPN or virtual one); others still try
+            tid = hid(a.handle.info_hashes())
+            key = (tid, host_of(a.tracker_url()))
+            last = self.tracker_said.get(key)
+            now = time.time()
+            if last is None or last[0] != reason or now - last[1] > 1800:
+                self.tracker_said[key] = (reason, now)
+                log(f"{tid[:8]}: tracker {key[1]} says: {reason}")
+        elif isinstance(a, lt.url_seed_alert):
+            # a web link that failed: what it answered ("410 Gone"), kept until it is replaced
+            tid = hid(a.handle.info_hashes())
+            msg = a.error_message() or (a.error.message() if a.error.value() else "") or "failed"
+            if self.web_fail.get(tid, {}).get(a.server_url()) != msg:
+                log(f"{tid[:8]}: web link on {host_of(a.server_url())} failed: {msg}")
+            self.web_fail.setdefault(tid, {})[a.server_url()] = msg
 
     # ---- loop
 

@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from "motion/react";
-import { AlertTriangle, ArrowDown, ArrowUp, Clock, FolderOpen, HardDrive, KeyRound, Magnet, PackageOpen, Pause, Play, Plus, Search, Trash2, Users } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Ban, Clock, FolderOpen, HardDrive, KeyRound, Magnet, PackageOpen, Pause, Play, Plus, Search, Trash2, Users } from "lucide-react";
 import { memo, useEffect, useMemo } from "react";
 import { unpackSummary, type UnpackSet, type UnpackSummary } from "@shared/archives";
 import { speed } from "@shared/format";
 import { spaceWords, type SpaceProblem } from "@shared/space";
+import { cantStart } from "@shared/trouble";
 import type { Torrent } from "@shared/types";
 import { Details } from "@/components/Details";
 import { Bar, Button, Empty, IconButton, cx, softSpring } from "@/components/ui";
@@ -109,6 +110,7 @@ const Row = memo(function Row({ t, selected }: { t: Torrent; selected: boolean }
   const room = useApp((s) => s.space[t.id]);
   const u = unpackSummary(sets);
   const unpacking = u?.label === "Unpacking";
+  const stuck = cantStart(t);
   return (
     <motion.li
       layout="position"
@@ -149,6 +151,7 @@ const Row = memo(function Row({ t, selected }: { t: Torrent; selected: boolean }
               <>
                 <span className={cx("shrink-0 font-semibold", t.state === "error" ? "text-bad" : t.state === "pending" ? "text-warn" : "text-ink-2")}>{STATE_LABEL[t.state]}</span>
                 <AnimatePresence initial={false}>
+                  {stuck && <StuckChip key="stuck" t={t} why={stuck.title} />}
                   {room && <SpaceChip key={`space-${room.kind}`} t={t} p={room} />}
                   {u && <UnpackChip key={u.label} id={t.id} u={u} sets={sets} />}
                 </AnimatePresence>
@@ -192,6 +195,29 @@ const CHIP = {
   muted: { cls: "border-line text-ink-3", icon: <Clock className="size-3" /> },
   holo: { cls: "border-line text-holo-1", icon: <PackageOpen className="size-3" /> },
 };
+
+/** every source turned it away: opens its details, which say what each one said */
+function StuckChip({ t, why }: { t: Torrent; why: string }) {
+  return (
+    <motion.button
+      type="button"
+      initial={{ opacity: 0, scale: 0.85 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.85 }}
+      transition={softSpring}
+      onClick={(e) => {
+        e.stopPropagation();
+        actions.select(t.id);
+      }}
+      title={why}
+      aria-label={`Can't start: ${why}`}
+      className={cx("flex shrink-0 items-center gap-1 rounded-full border px-2 py-px text-[11px] font-semibold transition-colors hover:brightness-125", CHIP.bad.cls)}
+    >
+      <Ban className="size-3" />
+      Can't start
+    </motion.button>
+  );
+}
 
 /** the drive is short of room for this download, or for unpacking it: opens its details */
 function SpaceChip({ t, p }: { t: Torrent; p: SpaceProblem }) {

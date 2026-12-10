@@ -1,4 +1,5 @@
 import { eta, percent, bytes } from "@shared/format";
+import { cantStart } from "@shared/trouble";
 import type { Torrent } from "@shared/types";
 
 export type Tone = "holo" | "good" | "muted" | "bad" | "warn";
@@ -37,7 +38,7 @@ export function progressLine(t: Torrent): string {
   if (t.state === "downloading") {
     const left = eta(t.size - t.done, t.down);
     if (left) parts.push(`${left} left`);
-    else if (t.seeds + t.peers === 0) parts.push("looking for peers");
+    else if (t.seeds + t.peers === 0 && !cantStart(t)) parts.push("looking for peers");
   }
   return parts.join(" · ");
 }

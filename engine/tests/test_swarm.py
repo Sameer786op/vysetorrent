@@ -364,3 +364,81 @@ def test_engine_exits_when_app_goes_away(tmp_path):
     eng = EngineProc(str(tmp_path / "state"))
     eng.p.stdin.close()
     assert eng.p.wait(20) == 0
+
+
+def test_refused_everywhere_then_a_fresh_file(tmp_path):
+    """A private torrent whose tracker turns it away and whose web link expired gets nothing and
+    says why; the same torrent from a fresh file takes the new links and finishes."""
+    from swarm import FakeSite, relink
+    src = tmp_path / "src"
+    make_files(str(src), {"Site Pack.bin": 3 * MB})
+    base = str(tmp_path / "base.torrent")
+    tid = make_torrent(str(src / "Site Pack.bin"), base, private=True)
+    seeder = Seeder(base, str(src))
+    site = FakeSite(peers=[("127.0.0.1", seeder.port)])
+    old = str(tmp_path / "old.torrent")
+    fresh = str(tmp_path / "fresh.torrent")
+    relink(base, old, site.url("/refuse/announce?passkey=old1"), [site.url("/gone/old/Site%20Pack.bin?token=1")])
+    relink(base, fresh, site.url("/ok/announce?passkey=new2"), [site.url("/gone/new/Site%20Pack.bin?token=2")])
+    dest = tmp_path / "dl"
+    eng = EngineProc(str(tmp_path / "state"))
+    try:
+        assert eng.send("add", source=old, path=str(dest))["ok"]
+        t = eng.wait_torrent(tid, lambda t: "trouble" in t, 30)
+        tr, web = t["trouble"]["trackers"], t["trouble"]["web"]
+        assert tr == [{"host": "127.0.0.1", "state": "refused", "reason": "Sharing torrent files is not allowed"}], tr
+        assert web == [{"host": "127.0.0.1", "state": "failed", "reason": "410 Gone"}], web
+        assert t["trouble"]["since"] <= time.time() and t["done"] == 0
+        assert t["webFailed"] == web
+        # what a tracker said shows in the Trackers tab, its passkey never in the trouble report
+        assert "passkey" not in str(t["trouble"])
+        msg = eng.send("trackers", id=tid)["trackers"][0]["message"]
+        assert msg == "Sharing torrent files is not allowed", msg
+
+        pv = eng.send("preview", source=fresh)
+        assert pv["duplicate"] is True and pv["newLinks"] == 2, pv
+        assert eng.send("preview", source=old)["newLinks"] == 0
+        r = eng.send("refresh", source=fresh)
+        assert r["ok"] and r["id"] == tid and r["trackers"] == 1 and r["web"] == 1, r
+        # private: the site's new links replace the old ones
+        urls = [t["url"] for t in eng.send("trackers", id=tid)["trackers"]]
+        assert urls == [site.url("/ok/announce?passkey=new2")], urls
+        eng.wait("finished", 60)
+        assert filecmp.cmp(dest / "Site Pack.bin", src / "Site Pack.bin", shallow=False)
+        assert "trouble" not in eng.wait_torrent(tid, lambda t: t["complete"], 10)
+        assert "/ok/announce" in site.hits
+        # the engine's notes name no passkey or token either
+        log = "".join(eng.stderr)
+        assert "new tracker" in log and "passkey" not in log and "token" not in log, log
+        assert "tracker 127.0.0.1 says: Sharing torrent files is not allowed" in log, log
+        assert "web link on 127.0.0.1 failed: 410 Gone" in log, log
+    finally:
+        assert eng.quit() == 0
+        site.close()
+        seeder.close()
+
+
+def test_refresh_a_public_torrent_keeps_its_old_links(tmp_path):
+    from swarm import FakeSite, relink
+    src = tmp_path / "src"
+    make_files(str(src), {"pub.bin": 1 * MB})
+    base = str(tmp_path / "base.torrent")
+    tid = make_torrent(str(src / "pub.bin"), base)
+    site = FakeSite()
+    a = str(tmp_path / "a.torrent")
+    b = str(tmp_path / "b.torrent")
+    relink(base, a, site.url("/refuse/announce"), [])
+    relink(base, b, site.url("/ok/announce"), [site.url("/gone/x/pub.bin")])
+    eng = EngineProc(str(tmp_path / "state"))
+    try:
+        assert eng.send("add", source=a, path=str(tmp_path / "dl"), paused=True, boost=False)["ok"]
+        assert eng.send("refresh", source=b)["trackers"] == 1
+        urls = [t["url"] for t in eng.send("trackers", id=tid)["trackers"]]
+        assert urls == [site.url("/refuse/announce"), site.url("/ok/announce")], urls
+        again = eng.send("refresh", source=b)
+        assert again["ok"] and again["trackers"] == 0 and again["web"] == 0, again
+        bad = eng.send("refresh", source=str(tmp_path / "nope.torrent"))
+        assert bad["ok"] is False
+    finally:
+        assert eng.quit() == 0
+        site.close()

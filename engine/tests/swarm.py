@@ -155,3 +155,62 @@ class EngineProc:
     def kill(self) -> None:
         self.p.kill()
         self.p.wait(10)
+
+
+def compact(ip: str, port: int) -> bytes:
+    import socket
+    import struct
+    return socket.inet_aton(ip) + struct.pack(">H", port)
+
+
+class FakeSite:
+    """A torrent site on 127.0.0.1, like one whose .torrent files carry a passkey and a timed
+    download link: /refuse/announce turns everyone away with a reason, /ok/announce hands out the
+    peers it is given, and /gone/... answers 410 like an expired link."""
+
+    def __init__(self, peers: list[tuple[str, int]] | None = None):
+        import http.server
+        site = self
+        self.peers = peers or []
+        self.hits: list[str] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                site.hits.append(self.path.split("?")[0])
+                if self.path.startswith("/refuse/"):
+                    self._send(200, lt.bencode({b"failure reason": b"Sharing torrent files is not allowed"}))
+                elif self.path.startswith("/ok/"):
+                    peers = b"".join(compact(ip, port) for ip, port in site.peers)
+                    self._send(200, lt.bencode({b"interval": 1800, b"peers": peers}))
+                else:
+                    self._send(410, b"Gone: this link has expired")
+
+            def _send(self, code: int, body: bytes):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def close(self) -> None:
+        self.srv.shutdown()
+
+
+def relink(torrent_file: str, out_file: str, announce: str, web: list[str]) -> None:
+    """The same torrent (same id) with other trackers and web links, as a site hands out afresh."""
+    with open(torrent_file, "rb") as f:
+        d = lt.bdecode(f.read())
+    d.pop(b"announce-list", None)
+    d[b"announce"] = announce.encode()
+    d[b"url-list"] = [u.encode() for u in web]
+    with open(out_file, "wb") as f:
+        f.write(lt.bencode(d))

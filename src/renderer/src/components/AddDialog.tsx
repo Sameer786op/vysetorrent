@@ -1,15 +1,15 @@
 import { AnimatePresence, motion } from "motion/react";
-import { AlertTriangle, File as FileIcon, FileUp, Folder, FolderOpen, HardDrive, Link2, Users } from "lucide-react";
+import { AlertTriangle, File as FileIcon, FileUp, Folder, FolderOpen, HardDrive, Link2, RefreshCw, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { findArchiveSets } from "@shared/archives";
-import { bytes } from "@shared/format";
+import { bytes, percent } from "@shared/format";
 import { SPACE_MARGIN } from "@shared/space";
 import { findMagnet, isTorrentPath, magnetName } from "@shared/magnet";
 import type { TorrentFile } from "@shared/types";
 import { actions, useApp } from "@/store";
 import { Button, Check, Modal, Skeleton, cx } from "./ui";
 
-type Stage = "ask" | "loading" | "files" | "error";
+type Stage = "ask" | "loading" | "files" | "error" | "refresh";
 
 /** one Add window: asks for a source if it has none, then shows the files and the folder */
 export function AddDialog({ entry }: { entry: { key: number; source: string | null } }) {
@@ -27,6 +27,8 @@ export function AddDialog({ entry }: { entry: { key: number; source: string | nu
   const addedId = useRef<string | null>(null);
   const existingId = useRef<string | null>(null);
   const finished = useRef(false);
+  // the same download is already in the list and this file has new links for it
+  const [fresh, setFresh] = useState<{ id: string; links: number; private: boolean } | null>(null);
   const peers = useApp((s) => {
     const id = addedId.current ?? existingId.current;
     const t = id ? s.torrents.find((x) => x.id === id) : null;
@@ -92,6 +94,12 @@ export function AddDialog({ entry }: { entry: { key: number; source: string | nu
       if (!alive) return;
       if (!pv.ok) return fail(pv.error || "That doesn't look like a torrent.");
       setName(pv.name || magnetName(source));
+      if (pv.duplicate && (pv.newLinks ?? 0) > 0) {
+        const t = useApp.getState().torrents.find((x) => x.id === pv.id);
+        setFresh({ id: pv.id, links: pv.newLinks ?? 0, private: !!(pv.private ?? t?.private) });
+        setStage("refresh");
+        return;
+      }
       if (pv.duplicate) {
         actions.toast({ title: "Already in your list", body: pv.name || undefined, tone: "info" });
         useApp.setState({ selected: pv.id, page: "downloads", filter: "all" });
@@ -157,6 +165,20 @@ export function AddDialog({ entry }: { entry: { key: number; source: string | nu
     close(true);
   };
 
+  const useLinks = async () => {
+    if (!source || !fresh) return;
+    setBusy(true);
+    const r = await window.vt.torrents.refresh(source);
+    setBusy(false);
+    if (!r.ok) {
+      actions.toast({ title: "Couldn't use them", body: r.error, tone: "bad" });
+      return;
+    }
+    actions.toast({ title: "Updated with the new links", body: name || undefined, tone: "good" });
+    useApp.setState({ selected: fresh.id, page: "downloads" });
+    close(true);
+  };
+
   const pickFolder = async () => {
     const f = await window.vt.dialog.pickFolder(folder);
     if (f) setFolder(f);
@@ -171,7 +193,11 @@ export function AddDialog({ entry }: { entry: { key: number; source: string | nu
         <Button variant="ghost" onClick={() => close(false)}>
           Cancel
         </Button>
-        {stage === "loading" && (addedId.current || existingId.current) ? (
+        {stage === "refresh" ? (
+          <Button variant="primary" icon={<RefreshCw className="size-3.5" />} onClick={() => void useLinks()} busy={busy}>
+            Use the new links
+          </Button>
+        ) : stage === "loading" && (addedId.current || existingId.current) ? (
           <Button variant="primary" onClick={() => void start(true)} busy={busy}>
             Download everything
           </Button>
@@ -186,7 +212,8 @@ export function AddDialog({ entry }: { entry: { key: number; source: string | nu
   return (
     <Modal open={open} onClose={() => close(false)} title={name || "Add a torrent"} width={640} footer={footer} label="Add a torrent">
       {stage === "ask" && <AskSource onSource={setSource} />}
-      {stage !== "ask" && (
+      {stage === "refresh" && fresh && <FreshLinks id={fresh.id} links={fresh.links} isPrivate={fresh.private} />}
+      {stage !== "ask" && stage !== "refresh" && (
         <div className="flex flex-col gap-4">
           <FolderRow folder={folder} onPick={() => void pickFolder()} need={files ? chosenSize : null} chosen={chosen} />
           {stage === "loading" && (
@@ -231,6 +258,25 @@ export function AddDialog({ entry }: { entry: { key: number; source: string | nu
         </div>
       )}
     </Modal>
+  );
+}
+
+/** this download is already in the list; the file brings new trackers or web links for it */
+function FreshLinks({ id, links, isPrivate }: { id: string; links: number; isPrivate: boolean }) {
+  const t = useApp((s) => s.torrents.find((x) => x.id === id));
+  const have = t ? (t.size > 0 ? t.done / t.size : t.progress) : 0;
+  return (
+    <div className="flex gap-3 rounded-2xl border border-holo-1/30 bg-holo-1/5 p-4" aria-label="Already in your list">
+      <RefreshCw className="mt-0.5 size-4 shrink-0 text-holo-1" />
+      <div className="min-w-0 text-[13px] leading-snug text-ink-2">
+        <div className="text-[14px] font-semibold text-ink">It's already in your list</div>
+        <p className="mt-1.5">
+          This file has {links === 1 ? "a new link" : `${links} new links`} for it (trackers or web links it hasn't got). With them it carries on from{" "}
+          {percent(have)}: nothing it has downloaded is lost.
+        </p>
+        {isPrivate && <p className="mt-1.5 text-ink-3">Its old links are dropped: a site turns an old passkey or an expired link away anyway.</p>}
+      </div>
+    </div>
   );
 }
 
