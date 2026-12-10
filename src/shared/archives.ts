@@ -20,9 +20,18 @@ export interface UnpackSet {
   error?: string;
   /** the password given last time was wrong */
   wrongPassword?: boolean;
-  /** the archive parts went to the Recycle Bin after seeding stopped */
+  /** the archive parts went to the Recycle Bin after seeding stopped (or were used up unpacking in place) */
   trashed?: boolean;
   at?: number;
+  /** unpacked (or being unpacked) in place: the zip is used up as its files come out */
+  inPlace?: boolean;
+  /** it failed for want of room: how much it needed and what was free */
+  noRoom?: { need: number; free: number };
+}
+
+/** a set that can be unpacked in place: one .zip file */
+export function canUnpackInPlace(s: { parts: string[]; first: string }): boolean {
+  return s.parts.length === 1 && /\.zip$/i.test(s.first);
 }
 
 export interface FileLike {
@@ -146,7 +155,7 @@ export function unpackSummary(sets: UnpackSet[] | undefined): UnpackSummary | nu
     const total = sets.filter((x) => x.state !== "skipped").length;
     const nth = sets.filter((x) => x.state === "done").length + 1;
     return {
-      label: "Unpacking",
+      label: live.inPlace ? "Unpacking in place" : "Unpacking",
       tone: "holo",
       percent: live.percent / 100,
       detail: `${live.name}${total > 1 ? ` (${nth} of ${total})` : ""} · ${Math.floor(live.percent)}%`,
@@ -156,6 +165,7 @@ export function unpackSummary(sets: UnpackSet[] | undefined): UnpackSummary | nu
   if (pw) return { label: "Needs a password", tone: "warn", detail: pw.wrongPassword ? `${pw.name}: that password didn't work` : pw.name, action: "password" };
   if (by("waiting").length) return { label: "Waiting to unpack", tone: "muted", detail: by("waiting")[0].name };
   const failed = by("failed")[0];
+  if (failed?.noRoom) return { label: "No room to unpack", tone: "warn", detail: failed.error || failed.name, action: "details" };
   if (failed) return { label: "Couldn't unpack", tone: "bad", detail: failed.error || failed.name, action: "details" };
   const missing = by("missing")[0];
   if (missing) return { label: "Parts missing", tone: "warn", detail: missing.error || missing.name, action: "details" };

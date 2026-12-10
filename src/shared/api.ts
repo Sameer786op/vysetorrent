@@ -79,6 +79,12 @@ export interface VtApi {
     again(id: string, key: string): Promise<Reply>;
     skip(id: string, key: string): Promise<Reply>;
   };
+  inPlace: {
+    /** downloads whose zip unpacks in place when there's no room otherwise */
+    get(): Promise<string[]>;
+    set(id: string, on: boolean): Promise<Reply>;
+    onChange(listener: (ids: string[]) => void): () => void;
+  };
   space: {
     /** downloads that won't fit on their drive (or won't have room to unpack), by id */
     get(): Promise<Record<string, SpaceProblem>>;

@@ -7,6 +7,8 @@ export interface Entry {
   size: number;
   folder: boolean;
   encrypted: boolean;
+  /** where a zip entry starts in the file */
+  offset?: number;
 }
 
 export type FailKind = "password" | "missing" | "notArchive" | "space" | "other";
@@ -25,9 +27,16 @@ export function listArgs(file: string, password?: string): string[] {
   return ["l", "-slt", "-ba", "-sccUTF-8", `-p${password || NO_PASSWORD}`, "--", file];
 }
 
-export function extractArgs(file: string, outDir: string, password?: string): string[] {
+/** `overwrite`: files already there are replaced (otherwise the new one gets another name) */
+export function extractArgs(file: string, outDir: string, password?: string, overwrite = false): string[] {
   // -bsp1: progress on stdout, -bso0: no other chatter there, errors stay on stderr
-  return ["x", "-y", "-bb0", "-bsp1", "-bso0", "-sccUTF-8", "-aou", `-p${password || NO_PASSWORD}`, `-o${outDir}`, "--", file];
+  return ["x", "-y", "-bb0", "-bsp1", "-bso0", "-sccUTF-8", overwrite ? "-aoa" : "-aou", `-p${password || NO_PASSWORD}`, `-o${outDir}`, "--", file];
+}
+
+/** unpacks only the files named in `list` (UTF-8, one path a line, as 7-Zip lists them; no
+ * wildcards), replacing files already there */
+export function extractListArgs(file: string, outDir: string, list: string, password?: string): string[] {
+  return ["x", "-y", "-bb0", "-bsp1", "-bso0", "-sccUTF-8", "-scsUTF-8", "-spd", "-aoa", `-p${password || NO_PASSWORD}`, `-o${outDir}`, `-i@${list}`, "--", file];
 }
 
 /** `7z l -slt -ba` output: one block of "Key = value" lines per entry */
@@ -41,6 +50,7 @@ export function parseSlt(text: string): Entry[] {
         size: Number(cur.Size) || 0,
         folder: cur.Folder === "+" || (cur.Attributes ?? "").startsWith("D"),
         encrypted: cur.Encrypted === "+",
+        ...(cur.Offset !== undefined && cur.Offset !== "" ? { offset: Number(cur.Offset) } : {}),
       });
     }
     cur = {};
@@ -60,6 +70,35 @@ export function parseSlt(text: string): Entry[] {
   }
   flush();
   return out;
+}
+
+/** lists an archive, reading 7-Zip's answer as it comes: a game with tens of thousands of files
+ * lists far more than run() keeps */
+export async function listEntries(seven: string, file: string, password: string | undefined, signal?: AbortSignal): Promise<RunResult & { entries: Entry[] }> {
+  const entries: Entry[] = [];
+  let rest = "";
+  let block = "";
+  const take = (lines: string[]) => {
+    for (const line of lines) {
+      // a new entry starts at its Path line (with or without a blank line before it)
+      if ((line.trim() === "" || line.startsWith("Path = ")) && block) {
+        entries.push(...parseSlt(block));
+        block = "";
+      }
+      if (line.trim() !== "") block += line + "\n";
+    }
+  };
+  const r = await run(seven, listArgs(file, password), {
+    signal,
+    keep: 64_000,
+    onOut: (chunk) => {
+      const lines = (rest + chunk).split(/\r?\n/);
+      rest = lines.pop() ?? "";
+      take(lines);
+    },
+  });
+  take([rest, ""]);
+  return { ...r, entries };
 }
 
 /** the last "NN%" in a piece of 7-Zip's progress output */
@@ -87,7 +126,7 @@ export function errorLine(text: string): string {
 export function run(
   exe: string,
   args: string[],
-  opts: { signal?: AbortSignal; onOut?: (chunk: string) => void; cwd?: string } = {},
+  opts: { signal?: AbortSignal; onOut?: (chunk: string) => void; cwd?: string; keep?: number } = {},
 ): Promise<RunResult> {
   return new Promise((resolve) => {
     let out = "";
@@ -104,7 +143,7 @@ export function run(
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (c: string) => {
-      if (out.length < 4_000_000) out += c;
+      if (out.length < (opts.keep ?? 4_000_000)) out += c;
       opts.onOut?.(c);
     });
     child.stderr.on("data", (c: string) => {

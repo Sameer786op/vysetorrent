@@ -1,7 +1,7 @@
 import { motion } from "motion/react";
-import { AlertTriangle, ArrowDown, ArrowUp, Copy, FolderOpen, Gauge, HardDrive, KeyRound, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Copy, FolderOpen, Gauge, HardDrive, KeyRound, Layers, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { UnpackSet } from "@shared/archives";
+import { canUnpackInPlace, type UnpackSet } from "@shared/archives";
 import { bytes, duration, percent, ratio, speed } from "@shared/format";
 import { spaceWords } from "@shared/space";
 import type { Peer, Torrent, TorrentFile, Tracker } from "@shared/types";
@@ -133,8 +133,8 @@ const ARCHIVE_TONE: Record<UnpackSet["state"], string> = {
 function ArchiveRow({ id, s }: { id: string; s: UnpackSet }) {
   const text = {
     waiting: "Waiting its turn",
-    unpacking: `Unpacking · ${Math.floor(s.percent)}%`,
-    done: s.trashed ? "Unpacked · the archive went to the Recycle Bin" : "Unpacked",
+    unpacking: `${s.inPlace ? "Unpacking in place" : "Unpacking"} · ${Math.floor(s.percent)}%`,
+    done: s.inPlace ? "Unpacked in place · the zip was used up" : s.trashed ? "Unpacked · the archive went to the Recycle Bin" : "Unpacked",
     password: s.wrongPassword ? "That password didn't work" : "Locked with a password",
     failed: s.error || "Couldn't unpack it",
     missing: s.error || "Parts are missing",
@@ -165,7 +165,12 @@ function ArchiveRow({ id, s }: { id: string; s: UnpackSet }) {
             Password
           </Button>
         )}
-        {(s.state === "failed" || s.state === "missing" || s.state === "skipped" || s.state === "done") && (
+        {s.state === "failed" && s.noRoom && canUnpackInPlace(s) && !s.inPlace && (
+          <Button size="sm" variant="line" icon={<Layers className="size-3.5" />} onClick={() => void window.vt.inPlace.set(id, true)} title={IN_PLACE_HOW}>
+            Unpack in place
+          </Button>
+        )}
+        {(s.state === "failed" || s.state === "missing" || s.state === "skipped" || (s.state === "done" && !s.inPlace)) && (
           <IconButton label={s.state === "done" ? "Unpack again" : "Try again"} onClick={() => void window.vt.unpack.again(id, s.key)}>
             <RotateCcw className="size-4" />
           </IconButton>
@@ -198,6 +203,43 @@ function RoomNotice({ t }: { t: Torrent }) {
       <div className="min-w-0">
         <div className={cx("text-[13.5px] font-semibold", bad ? "text-bad" : "text-warn")}>{w.title}</div>
         <div className="mt-1 text-[12.5px] leading-snug text-ink-2">{w.body}</div>
+        {p.kind === "unpack" && p.zip && (
+          <>
+            <div className="mt-2 text-[12px] leading-snug text-ink-3">{IN_PLACE_HOW}</div>
+            <Button className="mt-2.5" size="sm" variant="line" icon={<Layers className="size-3.5" />} onClick={() => void window.vt.inPlace.set(t.id, true)}>
+              Unpack in place instead
+            </Button>
+          </>
+        )}
+      </div>
+    </motion.section>
+  );
+}
+
+const IN_PLACE_HOW =
+  "In place, the files come out a batch at a time and the zip is cut short behind each batch, so it needs only a little extra room. The zip is used up, so this download stops sharing once it's unpacked.";
+
+/** the user chose to unpack this download's zip in place */
+function InPlaceNotice({ t }: { t: Torrent }) {
+  const on = useApp((s) => s.inPlace.includes(t.id));
+  const sets = useApp((s) => s.unpack[t.id]);
+  if (!on || sets?.some((s) => s.state === "done" || s.state === "unpacking")) return null;
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: -6 }}
+      animate={{ opacity: 1, y: 0 }}
+      aria-label="Unpacking in place"
+      className="flex gap-3 rounded-2xl border border-holo-1/30 bg-holo-1/5 p-3.5"
+    >
+      <Layers className="mt-0.5 size-4 shrink-0 text-holo-1" />
+      <div className="min-w-0 flex-1">
+        <div className="text-[13.5px] font-semibold text-ink">It unpacks in place</div>
+        <div className="mt-1 text-[12.5px] leading-snug text-ink-2">
+          {t.complete ? "There wasn't room to unpack it next to the zip, so the zip is used up as its files come out." : "When it finishes and there's no room to unpack it next to the zip, the zip is used up as its files come out. If there's room by then, it unpacks the usual way and keeps sharing."}
+        </div>
+        <Button className="mt-2.5" size="sm" variant="ghost" onClick={() => void window.vt.inPlace.set(t.id, false)}>
+          Don't unpack in place
+        </Button>
       </div>
     </motion.section>
   );
@@ -208,6 +250,7 @@ function Overview({ t, samples }: { t: Torrent; samples: { down: number; up: num
   return (
     <div className="flex flex-col gap-4">
       <RoomNotice t={t} />
+      <InPlaceNotice t={t} />
       <div className="rounded-2xl border border-line bg-black/20 p-4">
         <div className="flex items-end justify-between">
           <div className="font-display text-3xl font-semibold tabular-nums">{percent(f)}</div>

@@ -3,6 +3,7 @@
 // exe: a packed VyseTorrent.exe (then its own engine is used); default: Electron on the dev build.
 // The test profile, downloads and "recycle bin" all live in <work dir>; the user's real app is never touched.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -70,7 +71,7 @@ writeFileSync(
   JSON.stringify({ downloadDir: dl, notify: false, welcomed: false, closeToTray: false, port: 50000 + Math.floor(Math.random() * 9000), boostTrackers: false }),
 );
 // VT_FAKE_ROUTER: the test pretends the router sits behind another one (double NAT)
-const env = { ...process.env, VT_USER_DATA: profile, VT_ENGINE_ARGS: "--local-only", VT_TRASH_DIR: trash, VT_FAKE_ROUTER: "private" };
+const env = { ...process.env, VT_USER_DATA: profile, VT_ENGINE_ARGS: "--local-only", VT_TRASH_DIR: trash, VT_FAKE_ROUTER: "private", VT_UNPACK_SPARE: String(1024 * 1024) };
 delete env.ELECTRON_RUN_AS_NODE;
 const flags = ["--disable-features=CalculateNativeWinOcclusion", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"];
 const app = await electron.launch(
@@ -257,6 +258,8 @@ try {
   // the locked one asks for its password; the others unpack on their own
   const pwChip = arow.getByRole("button", { name: /^Needs a password/ });
   await pwChip.waitFor({ timeout: 60_000 });
+  // the locked one can ask before the others have had their turn
+  await until(() => existsSync(join(base, "Show", "Episode 2.mkv")) && existsSync(join(base, "notes", "a.txt")), 15_000, "the unlocked ones unpacked");
   ok(
     existsSync(join(base, "Show", "Episode 1.mkv")) && statSync(join(base, "Show", "Episode 2.mkv")).size === 1024 * 1024 + 12345,
     "a 7z in parts (.7z.001, .002 …) unpacked into a folder named after it",
@@ -332,6 +335,60 @@ try {
   await sleep(3000);
   ok((await tor(aid)).state === "seeding", "started again by hand, it keeps seeding past the goal");
   await app.evaluate(() => globalThis.__vt.settings.set({ seedHours: 0 }));
+
+  console.log("unpacking a zip in place");
+  // a drive with room for the zip but not for the zip and its files: the room check says so early
+  const MiB = 1024 * 1024;
+  await app.evaluate((_, n) => (globalThis.__vt.space.fakeFree = n), 512 * MiB + 12 * MiB);
+  await app.evaluate((_, p) => globalThis.__vt.offer(p), seed.room.torrent);
+  const d5 = page.getByRole("dialog", { name: "Add a torrent" });
+  await d5.getByRole("list", { name: "Files in this torrent" }).waitFor({ timeout: 10_000 });
+  await until(() => d5.getByLabel("Room on the drive").innerText().then((t) => t.includes("not to unpack it")), 5000, "unpack room line");
+  ok(true, "the Add window says there's room to download it but not to unpack it");
+  await d5.getByRole("button", { name: "Start download" }).click();
+  await d5.waitFor({ state: "detached", timeout: 5000 });
+  const zrow = page.getByRole("listitem", { name: seed.room.name });
+  // no peer yet (a .torrent file has none here): it waits at 0 %
+  await zrow.getByRole("button", { name: /^No room to unpack/ }).waitFor({ timeout: 10_000 });
+  ok(true, "its row gets a 'No room to unpack' mark while it downloads");
+  const zdet = page.getByRole("complementary", { name: "Details" });
+  // the Add window's backdrop can still be fading out: click until its details are open
+  await until(async () => {
+    await zrow.getByRole("button", { name: /^No room to unpack/ }).click({ force: true });
+    await sleep(300);
+    return zdet.innerText().then((t) => t.includes(seed.room.name), () => false);
+  }, 10_000, "its details open");
+  await zdet.getByRole("button", { name: "Unpack in place instead" }).click();
+  await zdet.getByRole("region", { name: "Unpacking in place" }).waitFor({ timeout: 5000 });
+  ok(true, "'Unpack in place instead' is offered for a zip, and its details then say it unpacks in place");
+  await zrow.getByRole("button", { name: /^No room to unpack/ }).waitFor({ state: "detached", timeout: 5000 });
+  ok(true, "and the mark goes away");
+  await shot("16-in-place-chosen");
+  // when it finishes the drive is fuller still: 8 MB free for a 9 MB zip
+  await app.evaluate((_, n) => (globalThis.__vt.space.fakeFree = n), 8 * MiB);
+  await app.evaluate((_, a) => globalThis.__vt.engine.request("add_peer", { id: a.id, peers: [["127.0.0.1", a.port]] }), { id: seed.room.id, port: seed.port });
+  const zdir = join(dl, "Room Test");
+  await zrow.getByRole("button", { name: /^Unpacked/ }).waitFor({ timeout: 60_000 });
+  const hash = (f) => createHash("sha1").update(readFileSync(f)).digest("hex");
+  const want = readdirSync(seed.room.src).sort();
+  const got = existsSync(zdir) ? readdirSync(zdir).sort() : [];
+  ok(
+    JSON.stringify(got) === JSON.stringify(want) && want.every((f) => hash(join(zdir, f)) === hash(join(seed.room.src, f))),
+    "with no room to unpack it next to the zip, it unpacked in place: every file came out whole",
+  );
+  ok(!existsSync(join(dl, seed.room.name)), "the zip was used up");
+  ok(!readdirSync(dl).some((n) => n.startsWith(".Room Test")), "nothing half-done is left beside it");
+  ok((await tor(seed.room.id)).state === "stopped", "the download stopped sharing first (the zip isn't whole any more)");
+  const zarch = zdet.getByRole("region", { name: "Archives" });
+  await until(() => zarch.innerText().then((t) => t.includes("Unpacked in place")), 5000, "archives says in place");
+  ok(true, "its details say it was unpacked in place");
+  await page.evaluate(() => window.vt.torrents.resumeAll());
+  await sleep(2000);
+  ok((await tor(seed.room.id)).state === "stopped", "Resume all leaves it alone (it would fetch the whole zip again)");
+  ok(/unpacked Room Test.zip in place/.test(readFileSync(join(profile, "vysetorrent.log"), "utf8")), "the log says so");
+  await shot("17-in-place-done");
+  await zdet.getByRole("button", { name: "Close details" }).click();
+  await app.evaluate(() => (globalThis.__vt.space.fakeFree = null));
 
   console.log("settings");
   await page.getByRole("button", { name: "Settings" }).click();

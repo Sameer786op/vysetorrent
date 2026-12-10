@@ -53,6 +53,8 @@ interface State {
   update: UpdateState | null;
   /** downloads that won't fit on their drive, or won't have room to unpack */
   space: Record<string, SpaceProblem>;
+  /** downloads whose zip unpacks in place when there's no room otherwise */
+  inPlace: string[];
 }
 
 export const useApp = create<State>(() => ({
@@ -74,6 +76,7 @@ export const useApp = create<State>(() => ({
   asking: null,
   update: null,
   space: {},
+  inPlace: [],
 }));
 
 const push = (list: Sample[], s: Sample): Sample[] => {
@@ -155,6 +158,8 @@ export function connect(): void {
   void window.vt.update.get().then((update) => useApp.setState({ update }));
   void window.vt.space.get().then((space) => useApp.setState({ space }));
   window.vt.space.onChange((space) => useApp.setState({ space }));
+  void window.vt.inPlace.get().then((inPlace) => useApp.setState({ inPlace }));
+  window.vt.inPlace.onChange((inPlace) => useApp.setState({ inPlace }));
   window.vt.update.onChange((update) => useApp.setState({ update }));
   window.vt.app.onAdd((source) => actions.add(source));
   window.vt.app.onNavigate((to) => {

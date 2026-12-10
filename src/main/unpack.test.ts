@@ -35,18 +35,31 @@ function files(dir: string): FileLike[] {
 }
 
 /** a torrent folder of its own, with an unpacker looking at it */
-function rig(opts: { seven?: string | null; free?: number; filesOf?: (dir: string) => FileLike[] } = {}) {
-  const dir = mkdtempSync(join(root, "t-"));
+function rig(
+  opts: {
+    seven?: string | null;
+    free?: number | ((dir: string) => number);
+    filesOf?: (dir: string) => FileLike[];
+    inPlace?: () => boolean;
+    held?: string[];
+    dir?: string;
+    load?: UnpackMap;
+  } = {},
+) {
+  const dir = opts.dir ?? mkdtempSync(join(root, "t-"));
   let saved: UnpackMap = {};
   const unpacker = new Unpacker({
+    inPlace: opts.inPlace,
+    hold: async (id) => void opts.held?.push(id),
+    spare: opts.inPlace ? 0 : undefined,
     sevenZip: () => (opts.seven === undefined ? SEVEN : opts.seven),
     tar: () => (existsSync(TAR) ? TAR : null),
     torrent: async () => ({ path: dir, files: (opts.filesOf ?? files)(dir) }),
-    load: () => ({}),
+    load: () => structuredClone(opts.load ?? {}),
     save: (all) => (saved = structuredClone(all)),
     changed: () => undefined,
     log: () => undefined,
-    freeBytes: opts.free === undefined ? undefined : async () => opts.free!,
+    freeBytes: opts.free === undefined ? undefined : async (d) => (typeof opts.free === "function" ? opts.free(d) : opts.free!),
   });
   const settledOf = async (id = "t1", ms = 30_000): Promise<UnpackSet[]> => {
     const end = Date.now() + ms;
@@ -246,6 +259,63 @@ describe.skipIf(!have7z)("unpacking with 7-Zip", () => {
     const [s] = await r.settledOf();
     expect(s.state).toBe("failed");
     expect(s.error).toMatch(/Not enough free space/);
+  });
+
+  it("a zip with no room: it says so, and once the user picks 'in place' it unpacks a bit at a time", async () => {
+    const held: string[] = [];
+    let inPlace = false;
+    // a pretend disk: what the zip and what's unpacked take comes off it
+    let cap = 0;
+    const usedIn = (d: string): number =>
+      readdirSync(d, { withFileTypes: true, recursive: true }).reduce((n, e) => n + (e.isFile() ? statSync(join(e.parentPath, e.name)).size : 0), 0);
+    const r = rig({ inPlace: () => inPlace, held, free: (d) => cap - usedIn(d) });
+    const src = join(r.dir, "src");
+    for (let i = 0; i < 6; i++) put(join(src, "Game", `pak${i}.bin`), randomBytes(400_000));
+    put(join(src, "Game", "readme.txt"), "in place");
+    z(src, "a", "-tzip", "-mx=0", join(r.dir, "Game.zip"), "Game");
+    const want = Object.fromEntries(readdirSync(join(src, "Game")).map((f) => [f, readFileSync(join(src, "Game", f)).toString("hex")]));
+    rmSync(src, { recursive: true });
+    cap = statSync(join(r.dir, "Game.zip")).size + 1_000_000;
+
+    await r.unpacker.check("t1");
+    let [s] = await r.settledOf();
+    expect(s).toMatchObject({ state: "failed", noRoom: { need: expect.any(Number) } });
+    expect(held).toEqual([]);
+
+    inPlace = true;
+    r.unpacker.again("t1", s.key);
+    [s] = await r.settledOf();
+    expect(s).toMatchObject({ state: "done", inPlace: true, trashed: true, percent: 100 });
+    expect(held).toEqual(["t1"]);
+    expect(existsSync(join(r.dir, "Game.zip"))).toBe(false);
+    expect(readdirSync(r.dir).filter((f) => f.startsWith("."))).toEqual([]);
+    const got = Object.fromEntries(readdirSync(s.target!).map((f) => [f, readFileSync(join(s.target!, f)).toString("hex")]));
+    expect(got).toEqual(want);
+  });
+
+  it("quitting partway through an in-place unpack carries on after a restart", async () => {
+    const r = rig({ inPlace: () => true, free: 500_000 });
+    const src = join(r.dir, "src");
+    for (let i = 0; i < 8; i++) put(join(src, "Big", `part${i}.bin`), randomBytes(300_000));
+    z(src, "a", "-tzip", "-mx=0", join(r.dir, "Big.zip"), "Big");
+    rmSync(src, { recursive: true });
+    await r.unpacker.check("t1");
+    // stop once the first batch is out
+    const until = Date.now() + 20_000;
+    while (Date.now() < until && !readdirSync(r.dir).some((f) => f.endsWith(".vt-inplace"))) await new Promise((res) => setTimeout(res, 20));
+    r.unpacker.stop();
+    await new Promise((res) => setTimeout(res, 500));
+    const saved = r.saved();
+    expect(saved.t1[0].state).toBe("waiting");
+    expect(existsSync(join(r.dir, "Big.zip"))).toBe(true);
+
+    // a new start, the same folder and what was saved
+    const r2 = rig({ inPlace: () => true, free: 500_000, dir: r.dir, load: saved });
+    r2.unpacker.resume();
+    const [s] = await r2.settledOf();
+    expect(s.state).toBe("done");
+    expect(readdirSync(s.target!).sort()).toEqual(Array.from({ length: 8 }, (_, i) => `part${i}.bin`));
+    expect(existsSync(join(r.dir, "Big.zip"))).toBe(false);
   });
 
   it("a file named .zip that isn't one is quietly skipped", async () => {

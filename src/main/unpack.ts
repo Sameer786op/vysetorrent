@@ -3,10 +3,11 @@
 // everything came out, so a half-unpacked folder never shows up. Nothing is written outside it.
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { statfs } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { findArchiveSets, unsafeEntry, type FileLike, type UnpackSet } from "@shared/archives";
+import { basename, dirname, join } from "node:path";
+import { canUnpackInPlace, findArchiveSets, unsafeEntry, type FileLike, type UnpackSet } from "@shared/archives";
 import { bytes } from "@shared/format";
-import { errorLine, extractArgs, failKind, lastPercent, listArgs, parseSlt, run, tarExtractArgs, tarListArgs } from "./sevenzip";
+import { errorLine, extractArgs, extractListArgs, failKind, lastPercent, listEntries, run, tarExtractArgs, tarListArgs } from "./sevenzip";
+import { inPlaceStarted, unpackInPlace } from "./zipinplace";
 
 export type UnpackMap = Record<string, UnpackSet[]>;
 
@@ -25,6 +26,12 @@ export interface UnpackDeps {
   settled?(id: string, sets: UnpackSet[]): void;
   log(msg: string): void;
   freeBytes?(dir: string): Promise<number | null>;
+  /** the user chose to unpack this download's zip in place when there's no room otherwise */
+  inPlace?(id: string): boolean;
+  /** stop sharing the torrent and let go of its files (before its zip is cut) */
+  hold?(id: string): Promise<void>;
+  /** room to leave on the disk (tests) */
+  spare?: number;
 }
 
 interface Job {
@@ -55,6 +62,16 @@ export function freeFolderName(dir: string, name: string): string {
   return `${name} (${Date.now()})`;
 }
 
+/** what an in-place unpack keeps beside the zip meanwhile */
+function sidecarOf(zip: string): string {
+  return join(dirname(zip), `.${basename(zip)}.vt-inplace`);
+}
+
+/** the hidden folder an in-place unpack fills (kept across stops: its files are out of the zip) */
+function inPlaceOut(dir: string, name: string, id: string): string {
+  return join(dir, `.${name}.unpacking-inplace-${id.slice(0, 8)}`);
+}
+
 export class Unpacker {
   private all: UnpackMap;
   private queue: Job[] = [];
@@ -77,6 +94,25 @@ export class Unpacker {
 
   busy(): boolean {
     return !!this.running || this.queue.length > 0;
+  }
+
+  /** a zip of this torrent is being unpacked in place right now (it mustn't share meanwhile) */
+  inPlaceRunning(id: string): boolean {
+    if (this.running?.id !== id) return false;
+    return !!this.find(id, this.running.key)?.inPlace;
+  }
+
+  /** the torrent fetches its zip again: what an unfinished in-place unpack left is cleared and
+   * the set forgotten, so the fresh zip unpacks anew */
+  dropInPlace(id: string, key: string, savePath: string): void {
+    const s = this.find(id, key);
+    if (!s) return;
+    const first = join(savePath, s.first);
+    const dir = dirname(first);
+    const side = sidecarOf(first);
+    for (const p of [side, `${side}.list`, `${side}.tmp`, inPlaceOut(dir, s.name, id)]) rmSync(p, { recursive: true, force: true });
+    this.all[id] = this.sets(id).filter((x) => x.key !== key);
+    this.store();
   }
 
   /** after a restart: sets that were waiting or half done go again */
@@ -271,10 +307,20 @@ export class Unpacker {
     const first = join(info.path, s.first);
     const dir = dirname(first);
     const end = (state: UnpackSet["state"], patch: Partial<UnpackSet> = {}) => {
-      Object.assign(s, { state, ...patch });
+      Object.assign(s, { state, noRoom: undefined, ...patch });
       this.store();
       this.settle(job.id);
     };
+    const seven = this.deps.sevenZip();
+    // an in-place unpack that already cut its zip carries on where it was
+    if (seven && inPlaceStarted(sidecarOf(first))) {
+      try {
+        return await this.inPlace(job, s, first, dir, seven, end);
+      } catch (e) {
+        this.deps.log(`unpack ${s.first} in place: ${(e as Error).message}`);
+        return end("failed", { error: (e as Error).message, percent: 0 });
+      }
+    }
     if (!existsSync(first)) return end("failed", { error: "The archive isn't in the download folder any more.", percent: 0 });
 
     s.state = "unpacking";
@@ -298,25 +344,31 @@ export class Unpacker {
       }
     };
 
-    const seven = this.deps.sevenZip();
     try {
       if (!seven) {
         await this.withTar(job, s, first, dir, temp, end, stoppedEarly);
         return;
       }
       // 1. look inside first: passwords, room on the disk, and names that would escape the folder
-      const l = await run(seven, listArgs(first, job.password), { signal: job.abort.signal });
+      const l = await listEntries(seven, first, job.password, job.abort.signal);
       if (l.aborted) return stoppedEarly();
       if (l.code !== 0) return this.fail(l.err || l.out, !!job.password, end);
-      const entries = parseSlt(l.out);
+      const entries = l.entries;
       if (entries.some((e) => unsafeEntry(e.path))) {
         return end("failed", { error: "It tries to put files outside its own folder, so it was left packed.", percent: 0 });
       }
       if (entries.some((e) => e.encrypted) && !job.password) return end("password", { wrongPassword: false, percent: 0 });
       const need = entries.reduce((n, e) => n + (e.folder ? 0 : e.size), 0);
       const free = await (this.deps.freeBytes ?? freeBytes)(dir);
-      if (free !== null && free < need + SPARE) {
-        return end("failed", { error: `Not enough free space: it needs ${bytes(need)}, ${bytes(free)} is free.`, percent: 0 });
+      const spare = this.deps.spare ?? SPARE;
+      if (free !== null && free < need + spare) {
+        // no room for the zip and its files at once: a zip can make room by being used up
+        if (canUnpackInPlace(s) && this.deps.inPlace?.(job.id)) return await this.inPlace(job, s, first, dir, seven, end);
+        return end("failed", {
+          error: `Not enough free space: it needs ${bytes(need)}, ${bytes(free)} is free.`,
+          noRoom: { need: need + spare, free },
+          percent: 0,
+        });
       }
 
       // 2. unpack into the hidden folder
@@ -353,6 +405,85 @@ export class Unpacker {
       this.deps.log(`unpack ${s.first}: ${(e as Error).message}`);
       end("failed", { error: (e as Error).message, percent: 0 });
     }
+  }
+
+  /** unpacks a zip a batch at a time, cutting the zip short behind each batch (zipinplace.ts) */
+  private async inPlace(
+    job: Job & { abort: AbortController; why?: string },
+    s: UnpackSet,
+    first: string,
+    dir: string,
+    seven: string,
+    end: (st: UnpackSet["state"], p?: Partial<UnpackSet>) => void,
+  ): Promise<void> {
+    const sidecar = sidecarOf(first);
+    const out = inPlaceOut(dir, s.name, job.id);
+    const started = inPlaceStarted(sidecar);
+    s.state = "unpacking";
+    s.inPlace = true;
+    if (!started) s.percent = 0;
+    s.error = undefined;
+    s.noRoom = undefined;
+    this.store();
+    this.deps.log(`unpacking ${s.first} in place${started ? " (carrying on)" : ""}`);
+    await this.deps.hold?.(job.id);
+    // a run that never cut the zip starts clean
+    if (!started) rmSync(out, { recursive: true, force: true });
+    mkdirSync(out, { recursive: true });
+    const r = await unpackInPlace({
+      zip: first,
+      out,
+      sidecar,
+      names: async (z) => {
+        const l = await listEntries(seven, z, job.password, job.abort.signal);
+        return new Map(l.entries.flatMap((e) => (e.offset === undefined ? [] : [[e.offset, e.path] as [number, string]])));
+      },
+      extract: async (z, o, list, onPercent, signal) => {
+        const x = await run(seven, extractListArgs(z, o, list, job.password), {
+          signal,
+          onOut: (c) => {
+            const p = lastPercent(c);
+            if (p !== null) onPercent(p);
+          },
+        });
+        return { ok: x.code === 0, aborted: x.aborted, error: x.code === 0 ? undefined : errorLine(x.err || x.out) };
+      },
+      free: () => (this.deps.freeBytes ?? freeBytes)(dir),
+      margin: this.deps.spare ?? SPARE,
+      maxBatch: 16 * 1024 ** 3,
+      progress: (f) => {
+        const p = Math.floor(f * 1000) / 10;
+        if (p > s.percent) {
+          s.percent = p;
+          this.push();
+        }
+      },
+      beforeFirstCut: async () => {
+        // from here on the zip isn't the torrent's any more: sharing it again fetches it anew
+        s.trashed = true;
+        this.deps.save(this.all);
+      },
+      signal: job.abort.signal,
+      log: this.deps.log,
+    });
+    if (r.state === "stopped") {
+      if (job.why === "stop") {
+        s.state = "waiting";
+        this.deps.save(this.all);
+      } else if ((s.state as UnpackSet["state"]) === "skipped" && inPlaceStarted(sidecar)) {
+        s.error = "Stopped partway: the rest is still in the zip. Press Try again to carry on.";
+        this.store();
+      }
+      return;
+    }
+    if (r.state === "failed") {
+      if (failKind(r.error) === "password") return end("password", { wrongPassword: !!job.password, percent: s.percent });
+      this.deps.log(`unpack ${s.first} in place: ${r.error}`);
+      return end("failed", { error: r.error, noRoom: r.noRoom, percent: 0 });
+    }
+    const target = this.settleFolder(out, dir, s.name);
+    this.deps.log(`unpacked ${s.first} in place (${r.files} items) -> ${target}`);
+    end("done", { target, percent: 100, at: Date.now(), trashed: true, inPlace: true, wrongPassword: false, error: undefined });
   }
 
   /** moves the hidden folder to its real name; one top folder named like the archive is skipped */

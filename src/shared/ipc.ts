@@ -34,6 +34,9 @@ export const IPC = {
   unpackPassword: "unpack:password",
   unpackAgain: "unpack:again",
   unpackSkip: "unpack:skip",
+  inPlace: "unpack:inplace",
+  inPlaceGet: "unpack:inplace:get",
+  inPlaceSet: "unpack:inplace:set",
 
   update: "update",
   updateGet: "update:get",

@@ -30,6 +30,10 @@ driven with settings tuned for speed.
 - **Auto-extract:** finished ZIP, 7z and RAR files (parts too: `.part1.rar`, `.r00`, `.001`) are
   unpacked into a folder next to them. Locked ones ask for their password. Archives can go to the
   Recycle Bin once seeding stops, and come back first if you resume.
+- **Unpack in place:** when there's no room for a zip and its files side by side, a zip can be
+  unpacked in place: its files come out a batch at a time and the zip is cut short behind each
+  batch, so it needs little more than room for its biggest file. The zip is used up, so that
+  download stops sharing. A stop partway (quitting, a crash) carries on where it was.
 - **Schedule and limits:** app-wide speed limits, other limits for hours you mark on a week grid
   (for example full speed at night), limits for a single download, seeding goals (stop at a share
   ratio or after some hours), and how many downloads run at once.
@@ -93,14 +97,16 @@ npm run 7zip
 
 ### Tests
 
-- `npm test`: unit tests (vitest) for the shared rules: schedule, limits, archives, formatting,
-  reachability.
+- `npm test`: unit tests (vitest) for the shared rules (schedule, limits, archives, formatting,
+  reachability, room) and for unpacking with the real 7-Zip, in place too. With
+  `VT_BIG_TESTS=1` it also unpacks a 4 GB zip and one of 70 000 files in place (zip64; a few
+  minutes and about 9 GB of disk).
 - `npm run test:engine`: the engine against real libtorrent swarms on 127.0.0.1 (no internet):
   file lists from magnet links, byte-identical files, pause and resume, restarts, skipped files,
   limits.
 - `node scripts/e2e.mjs <new empty folder> [VyseTorrent.exe]`: the whole app, driven with
-  Playwright, downloading from a local seeder: add, finish, unpack (with a locked archive),
-  limits, seeding goals, schedule. Without an exe it runs the dev build (`npx electron-vite build`
+  Playwright, downloading from a local seeder: add, finish, unpack (with a locked archive, and a
+  zip unpacked in place), limits, seeding goals, schedule. Without an exe it runs the dev build (`npx electron-vite build`
   first). It uses its own profile in that folder and never touches your real one.
 - `node scripts/e2e-update.mjs <new empty folder> <older VyseTorrent.exe> release`: an older copy
   updates itself from a feed served on 127.0.0.1, up to the point of starting the installer. Make
@@ -131,7 +137,8 @@ gh release create "v$v" --title "Vyse Torrent $v" --notes "What changed" \
   tests and the local seeder the e2e test uses; `bench.py` and `bench_disk.py` compare settings
   and disk back-ends on real torrents.
 - `src/main`: Electron main process. The engine host that restarts it if it stops (`engine.ts`),
-  unpacking (`unpack.ts`, `sevenzip.ts`), the Recycle Bin (`trash.ts`), the tracker boost list
+  unpacking (`unpack.ts`, `sevenzip.ts`, in place: `zipinplace.ts`), the room check (`space.ts`),
+  the router check (`router.ts`), the Recycle Bin (`trash.ts`), the tracker boost list
   (`boost.ts`), the line test (`speedtest.ts`), updates (`updater.ts`), the tray, the log and the
   crash-safe settings store (`store.ts`).
 - `src/shared`: types and the rules both sides use: schedule and limits (`limits.ts`), archive

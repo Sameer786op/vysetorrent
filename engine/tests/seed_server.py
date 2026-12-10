@@ -77,6 +77,25 @@ def main() -> int:
         parts = sorted(os.listdir(adir))
         out["archives"] = {"torrent": tfile, "id": tid, "name": name, "files": len(parts), "parts": parts,
                            "size": sum(os.path.getsize(os.path.join(adir, p)) for p in parts)}
+
+        # one zip as a single-file torrent, for unpacking in place
+        zname = "Room Test.zip"
+        zpath = os.path.join(src, zname)
+        zsrc = os.path.join(root, "room-src")
+        if not os.path.exists(zpath):
+            import subprocess
+            make_files(zsrc, {f"Room Test/pak{i}.bin": 1536 * 1024 for i in range(6)}, seed=11)
+            make_files(zsrc, {"Room Test/readme.txt": 5000}, seed=12)
+            subprocess.run([sys.argv[3], "a", "-tzip", "-mx0", zpath, "Room Test"], cwd=zsrc, check=True, capture_output=True)
+        tfile = os.path.join(root, "room.torrent")
+        tid = make_torrent(zpath, tfile, piece=64 * 1024)
+        atp = lt.add_torrent_params()
+        atp.ti = lt.torrent_info(tfile)
+        atp.save_path = src
+        atp.flags |= lt.torrent_flags.seed_mode
+        ses.add_torrent(atp)
+        out["room"] = {"torrent": tfile, "id": tid, "name": zname, "size": os.path.getsize(zpath),
+                       "src": os.path.join(zsrc, "Room Test")}
     import time
     while not ses.is_listening():
         time.sleep(0.05)

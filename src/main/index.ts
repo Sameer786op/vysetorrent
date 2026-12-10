@@ -141,6 +141,14 @@ function checkSeedingGoals(): void {
 
 /** Resume: one started by hand after its seeding goal keeps seeding from then on */
 async function startAgain(list: string[], force = false): Promise<Reply> {
+  // a torrent whose zip is being cut can't share it meanwhile
+  const busy = list.filter((id) => unpacker.inPlaceRunning(id));
+  if (busy.length) {
+    const name = latest.torrents.find((t) => t.id === busy[0])?.name ?? "It";
+    toast({ title: "Unpacking in place", body: `${name} can start again once unpacking is done.`, tone: "info" });
+    list = list.filter((id) => !busy.includes(id));
+    if (!list.length) return { ok: true };
+  }
   const notes = { ...data.value.notes };
   let marked = false;
   for (const id of list) {
@@ -157,7 +165,9 @@ async function startAgain(list: string[], force = false): Promise<Reply> {
 
 /** what "Resume all" starts: the paused ones, not those that finished their seeding */
 function resumable(): string[] {
-  return latest.torrents.filter((t) => (t.state === "paused" || t.state === "stopped") && !goalOf(t)).map((t) => t.id);
+  // nor those whose zip was used up unpacking in place (starting one fetches the whole zip again)
+  const usedUp = (id: string) => unpacker.sets(id).some((s) => s.inPlace && s.trashed);
+  return latest.torrents.filter((t) => (t.state === "paused" || t.state === "stopped") && !goalOf(t) && !usedUp(t.id)).map((t) => t.id);
 }
 
 engine.on("event", (ev) => {
@@ -259,12 +269,50 @@ const unpacker = new Unpacker({
   changed: (all) => broadcast(IPC.unpackUpdate, all),
   settled: onUnpacked,
   log,
+  freeBytes: (dir) => space.free(dir),
+  inPlace: (id) => !!data.value.notes[id]?.inPlace,
+  hold: holdForInPlace,
+  // tests: a pretend disk can be small
+  spare: process.env.VT_USER_DATA && process.env.VT_UNPACK_SPARE ? Number(process.env.VT_UNPACK_SPARE) : undefined,
 });
+
+/** before its zip is cut: the torrent stops sharing and lets go of its files */
+async function holdForInPlace(id: string): Promise<void> {
+  if (!engine.ready) return;
+  await engine.request("pause", { ids: [id] });
+  const until = Date.now() + 30_000;
+  while (Date.now() < until) {
+    const t = latest.torrents.find((x) => x.id === id);
+    if (!t || t.state === "stopped" || t.state === "paused") break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  // libtorrent closes the files just after it says paused
+  await new Promise((r) => setTimeout(r, 1000));
+}
+
+/** downloads whose zip the user chose to unpack in place */
+function inPlaceIds(): string[] {
+  return Object.entries(data.value.notes)
+    .filter(([, n]) => n.inPlace)
+    .map(([id]) => id);
+}
+
+function setInPlace(id: string, on: boolean): void {
+  const notes = { ...data.value.notes };
+  notes[id] = { ...notes[id], inPlace: on || undefined };
+  data.set({ notes });
+  log(`in place for ${id.slice(0, 8)}: ${on ? "on" : "off"}`);
+  broadcast(IPC.inPlace, inPlaceIds());
+  void space.check();
+  // a zip that already failed for want of room goes again now
+  if (on) for (const s of unpacker.sets(id)) if (s.state === "failed" && s.noRoom) unpacker.again(id, s.key);
+}
 
 /** locked archives already told about, so a wrong password doesn't bring the news again */
 const space = new SpaceGuard({
   torrents: () => latest.torrents,
   autoUnpack: () => settings.value.autoUnpack,
+  inPlace: (id) => !!data.value.notes[id]?.inPlace,
   files: async (id) => {
     if (!engine.ready) return null;
     const r = await engine.request("files", { id });
@@ -466,7 +514,12 @@ async function refetchTrashed(list: string[]): Promise<void> {
   for (const id of list) {
     const gone = unpacker.sets(id).filter((s) => s.trashed);
     if (!gone.length) continue;
-    for (const s of gone) unpacker.mark(id, s.key, { trashed: false });
+    const path = latest.torrents.find((t) => t.id === id)?.path;
+    for (const s of gone) {
+      // an in-place unpack that didn't finish: what it left goes, and the fresh zip unpacks anew
+      if (s.inPlace && s.state !== "done" && path) unpacker.dropInPlace(id, s.key, path);
+      else unpacker.mark(id, s.key, { trashed: false, inPlace: undefined });
+    }
     // the engine checks what is left, then fetches the rest again
     await engine.request("refetch", { ids: [id] });
   }
@@ -528,6 +581,11 @@ function registerIpc(): void {
   });
   ipcMain.handle(IPC.unpackSkip, (_e, id: string, key: string) => {
     unpacker.skip(String(id), String(key));
+    return { ok: true };
+  });
+  ipcMain.handle(IPC.inPlaceGet, () => inPlaceIds());
+  ipcMain.handle(IPC.inPlaceSet, (_e, id: string, on: boolean) => {
+    setInPlace(String(id), !!on);
     return { ok: true };
   });
   ipcMain.handle(IPC.remove, (_e, list: unknown, deleteFiles: boolean) => removeTorrents(ids(list), !!deleteFiles));

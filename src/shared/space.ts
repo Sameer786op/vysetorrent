@@ -21,6 +21,8 @@ export interface SpaceProblem {
   unpack: number;
   /** how many unfinished downloads share the drive */
   count: number;
+  /** unpack: its archives are one .zip each, so it can be unpacked in place instead */
+  zip?: boolean;
 }
 
 /** "D:" for D:\anything, \\server\share for a network path */
@@ -86,6 +88,6 @@ export function spaceWords(p: SpaceProblem, name: string): { label: string; titl
   return {
     label: "No room to unpack",
     title: `No room to unpack it on ${p.drive}`,
-    body: `It fits, but unpacking it afterwards needs about ${bytes(p.unpack)} more (the archives' size; more if they're compressed). Free up about ${bytes(p.short)} on ${p.drive} before it finishes.`,
+    body: `Downloading carries on. Unpacking it afterwards needs about ${bytes(p.unpack)} more (the archives' size; more if they're compressed). Free up about ${bytes(p.short)} on ${p.drive} before it finishes${p.zip ? ", or unpack it in place" : ""}.`,
   };
 }

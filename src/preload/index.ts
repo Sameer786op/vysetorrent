@@ -52,6 +52,11 @@ const api: VtApi = {
     again: (id, key) => ipcRenderer.invoke(IPC.unpackAgain, id, key),
     skip: (id, key) => ipcRenderer.invoke(IPC.unpackSkip, id, key),
   },
+  inPlace: {
+    get: () => ipcRenderer.invoke(IPC.inPlaceGet),
+    set: (id, on) => ipcRenderer.invoke(IPC.inPlaceSet, id, on),
+    onChange: (listener) => subscribe<string[]>(IPC.inPlace, listener),
+  },
   space: {
     get: () => ipcRenderer.invoke(IPC.spaceGet),
     onChange: (listener) => subscribe<Record<string, SpaceProblem>>(IPC.space, listener),

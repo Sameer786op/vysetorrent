@@ -234,6 +234,8 @@ export interface TorrentNote {
   notified?: boolean;
   /** started again by hand after its seeding goal: seeds until stopped by hand */
   keepSeeding?: boolean;
+  /** with no room to unpack its zip and the zip's files side by side, unpack it in place */
+  inPlace?: boolean;
 }
 
 export interface Data {

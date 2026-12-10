@@ -26,7 +26,7 @@ import libtorrent as lt
 # session.status() is the cheapest way to read session-wide rates; it is only marked deprecated
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 
 # peer_info::utp_socket (bit 17); the Python bindings leave this flag out
 UTP_SOCKET = int(getattr(lt.peer_info, "utp_socket", 1 << 17))

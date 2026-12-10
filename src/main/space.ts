@@ -1,7 +1,7 @@
 // Keeps an eye on the drives the downloads write to: says early when a download (or unpacking
 // it afterwards) won't fit, and starts a download that stopped with a full disk again once
 // there is room. The rules are in @shared/space.
-import { findArchiveSets, type FileLike } from "@shared/archives";
+import { canUnpackInPlace, findArchiveSets, type FileLike } from "@shared/archives";
 import { SPACE_MARGIN, diskFull, driveOf, spaceProblems, spaceWords, type SpaceProblem } from "@shared/space";
 import type { Toast } from "@shared/api";
 import { bytes } from "@shared/format";
@@ -15,6 +15,8 @@ const RETRY = 60_000;
 export interface SpaceDeps {
   torrents(): Torrent[];
   autoUnpack(): boolean;
+  /** the user chose to unpack this download in place: unpacking it needs no extra room */
+  inPlace(id: string): boolean;
   /** the torrent's files, from the engine */
   files(id: string): Promise<FileLike[] | null>;
   resume(ids: string[]): Promise<unknown>;
@@ -28,8 +30,9 @@ export class SpaceGuard {
   fakeFree: number | null = null;
   private problems: Record<string, SpaceProblem> = {};
   private told = new Set<string>();
-  /** bytes of archives in a download, by id and chosen size (a new file choice asks again) */
-  private archives = new Map<string, number>();
+  /** archives in a download (bytes, and whether they're all single zips), by id and chosen size
+   * (a new file choice asks again) */
+  private archives = new Map<string, { size: number; zip: boolean }>();
   private retried = new Map<string, number>();
   private running = false;
   private again = false;
@@ -88,10 +91,13 @@ export class SpaceGuard {
           const files = await this.deps.files(t.id).catch(() => null);
           if (!files) continue;
           const wanted = files.filter((f) => f.prio === undefined || f.prio > 0);
-          this.archives.set(`${t.id}:${t.size}`, findArchiveSets(wanted).reduce((n, s) => n + s.size, 0));
+          const sets = findArchiveSets(wanted);
+          this.archives.set(`${t.id}:${t.size}`, { size: sets.reduce((n, s) => n + s.size, 0), zip: sets.length > 0 && sets.every((s) => canUnpackInPlace(s)) });
         }
       }
-      const next = spaceProblems(list, free, (t) => (unpack ? (this.archives.get(`${t.id}:${t.size}`) ?? 0) : 0));
+      const arch = (t: Torrent) => this.archives.get(`${t.id}:${t.size}`);
+      const next = spaceProblems(list, free, (t) => (unpack && !this.deps.inPlace(t.id) ? (arch(t)?.size ?? 0) : 0));
+      for (const t of list) if (next[t.id]?.kind === "unpack" && arch(t)?.zip) next[t.id].zip = true;
       this.tell(list, next);
       if (JSON.stringify(next) !== JSON.stringify(this.problems)) {
         this.problems = next;
@@ -124,7 +130,13 @@ export class SpaceGuard {
       this.deps.toast(
         p.kind === "download"
           ? { id: `space-${p.drive}`, title: w.title, body: `${p.count > 1 ? "Your downloads" : name} need${p.count > 1 ? "" : "s"} about ${bytes(p.short)} more to finish. Free up space, or it stops with a full disk.`, tone: "bad", ttl: 12_000 }
-          : { id: `unpack-space-${p.drive}`, title: `No room to unpack ${name}`, body: `Unpacking needs about ${bytes(p.short)} more on ${p.drive} once it finishes.`, tone: "info", ttl: 12_000 },
+          : {
+              id: `unpack-space-${p.drive}`,
+              title: `No room to unpack ${name}`,
+              body: `Downloading carries on. Unpacking needs about ${bytes(p.short)} more on ${p.drive} once it finishes${p.zip ? ". Open it to unpack it in place instead." : "."}`,
+              tone: "info",
+              ttl: 12_000,
+            },
       );
     }
     // a problem that went away may come back later: say so again then
