@@ -1,7 +1,7 @@
 {
   "name": "vysetorrent",
   "productName": "Vyse Torrent",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Vyse Torrent: a fast torrent app for Windows, tuned for speed out of the box.",
   "license": "MIT",

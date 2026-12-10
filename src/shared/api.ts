@@ -14,6 +14,7 @@ import type {
   Tracker,
 } from "./types";
 import type { UnpackSet } from "./archives";
+import type { SpaceProblem } from "./space";
 
 export interface LineProgress {
   phase: "down" | "up" | "done";
@@ -77,6 +78,13 @@ export interface VtApi {
     password(id: string, key: string, password: string): Promise<Reply>;
     again(id: string, key: string): Promise<Reply>;
     skip(id: string, key: string): Promise<Reply>;
+  };
+  space: {
+    /** downloads that won't fit on their drive (or won't have room to unpack), by id */
+    get(): Promise<Record<string, SpaceProblem>>;
+    onChange(listener: (all: Record<string, SpaceProblem>) => void): () => void;
+    /** free bytes on the drive of a folder (null: unknown) */
+    free(dir: string): Promise<{ free: number | null; drive: string }>;
   };
   update: {
     get(): Promise<UpdateState>;

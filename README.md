@@ -16,12 +16,15 @@ driven with settings tuned for speed.
 - **Add** by magnet link, `.torrent` file, drag and drop or paste. Pick the files and the folder
   while the file list arrives. Magnet links on websites and `.torrent` files open in it.
 - **Reachable:** a fixed port opened on your router with UPnP and NAT-PMP, and a status that says
-  whether peers can reach you, with a fix when they can't.
+  whether peers can reach you, with a fix when they can't. It also asks the router (on your local
+  network) what internet address it has, so a router behind another router (double NAT) or
+  behind your provider's shared address is named, with what to change.
 - **More peers:** DHT, peer exchange, local discovery, uTP and TCP, encryption to get past
   internet providers that slow BitTorrent, and an optional tracker boost (a daily-checked list of
   working public trackers, added to public torrents only; private torrents are never touched).
-- **Tuned engine:** more connections, a faster connect rate, deeper request queues, rate-based
-  upload slots, piece-extent affinity, and disk threads sized to your PC.
+- **Tuned engine:** more connections, a faster connect rate, deep request queues (one fast peer
+  can send about 21 MB/s), rate-based upload slots, piece-extent affinity, and disk threads sized
+  to your PC.
 - **Upload tuning:** measure your line once and upload is capped just under its peak, so your
   download's requests never wait behind it.
 - **Auto-extract:** finished ZIP, 7z and RAR files (parts too: `.part1.rar`, `.r00`, `.001`) are
@@ -30,6 +33,9 @@ driven with settings tuned for speed.
 - **Schedule and limits:** app-wide speed limits, other limits for hours you mark on a week grid
   (for example full speed at night), limits for a single download, seeding goals (stop at a share
   ratio or after some hours), and how many downloads run at once.
+- **Room check:** the Add window shows how much room the drive has, and a download that won't
+  fit (or won't have room to unpack) is marked early, instead of stopping at 99% with a full disk.
+  One that did stop picks up by itself once there's room again.
 - **Details:** files with priorities, peers, trackers and a live speed graph for each download.
 - **Updates itself** from this repository's releases.
 
@@ -61,6 +67,7 @@ Installing takes a few seconds, and downloads carry on where they were.
 
 Besides peers and trackers of the torrents you add:
 
+- your router, on the local network only (UPnP), to open the port and read its internet address;
 - `raw.githubusercontent.com` once a day, for the tracker boost list (only with tracker boost on);
 - `speed.cloudflare.com` when you press **Measure my line**;
 - `github.com` for updates.

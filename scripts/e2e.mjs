@@ -3,7 +3,7 @@
 // exe: a packed VyseTorrent.exe (then its own engine is used); default: Electron on the dev build.
 // The test profile, downloads and "recycle bin" all live in <work dir>; the user's real app is never touched.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { _electron as electron } from "playwright-core";
@@ -69,7 +69,8 @@ writeFileSync(
   join(profile, "settings.json"),
   JSON.stringify({ downloadDir: dl, notify: false, welcomed: false, closeToTray: false, port: 50000 + Math.floor(Math.random() * 9000), boostTrackers: false }),
 );
-const env = { ...process.env, VT_USER_DATA: profile, VT_ENGINE_ARGS: "--local-only", VT_TRASH_DIR: trash };
+// VT_FAKE_ROUTER: the test pretends the router sits behind another one (double NAT)
+const env = { ...process.env, VT_USER_DATA: profile, VT_ENGINE_ARGS: "--local-only", VT_TRASH_DIR: trash, VT_FAKE_ROUTER: "private" };
 delete env.ELECTRON_RUN_AS_NODE;
 const flags = ["--disable-features=CalculateNativeWinOcclusion", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"];
 const app = await electron.launch(
@@ -153,16 +154,24 @@ try {
   await details.getByRole("button", { name: "Close details" }).click();
 
   console.log(".torrent from Windows (second start)");
+  // a drive with only 1 MB free: the Add window says the file won't fit
+  await app.evaluate(() => (globalThis.__vt.space.fakeFree = 1024 * 1024));
   await app.evaluate((_, p) => globalThis.__vt.offer(p), seed.single.torrent);
   const d2 = page.getByRole("dialog", { name: "Add a torrent" });
   await d2.getByRole("list", { name: "Files in this torrent" }).waitFor({ timeout: 10_000 });
   ok((await d2.innerText()).includes("Big Buck Test.mp4"), "the .torrent shows its file at once");
+  await until(() => d2.getByLabel("Room on the drive").innerText().then((t) => t.includes("Not enough room: this needs 32")), 5000, "room warning");
+  ok(true, "with too little room on the drive, the Add window says so before it starts");
+  await shot("07b-no-room");
+  await app.evaluate(() => (globalThis.__vt.space.fakeFree = null));
   await d2.getByRole("button", { name: "Start download" }).click();
   const row2 = page.getByRole("listitem", { name: "Big Buck Test.mp4" });
   await row2.waitFor({ timeout: 10_000 });
   // no tracker, no DHT: point it at the seeder
   await app.evaluate((_, a) => globalThis.__vt.engine.request("add_peer", { id: a.id, peers: [["127.0.0.1", a.port]] }), { id: seed.single.id, port: seed.port });
   await until(() => row2.innerText().then((t) => /Downloading/.test(t) && /MB of/.test(t)), 20_000, "second download running");
+  const peers = await app.evaluate((_, id) => globalThis.__vt.engine.request("peers", { id }), seed.single.id);
+  ok(peers.ok && peers.peers.length >= 1 && peers.peers[0].ip === "127.0.0.1", "the Peers list works with a peer connected");
 
   console.log("pause and resume");
   await row2.hover();
@@ -170,6 +179,28 @@ try {
   await until(() => row2.innerText().then((t) => /Paused/.test(t)), 5000, "paused");
   ok(true, "paused from its row");
   await shot("08-paused");
+
+  console.log("short of space");
+  await app.evaluate(() => {
+    globalThis.__vt.space.fakeFree = 1024 * 1024;
+    return globalThis.__vt.space.check();
+  });
+  await row2.getByRole("button", { name: /^Short of space/ }).waitFor({ timeout: 5000 });
+  ok(true, "a paused download that won't fit gets a 'Short of space' mark");
+  await page.getByRole("status").filter({ hasText: "is short of space" }).waitFor({ timeout: 5000 });
+  ok(true, "and a message says so once");
+  await row2.getByRole("button", { name: /^Short of space/ }).click({ force: true });
+  const room = page.getByRole("complementary", { name: "Details" }).getByRole("region", { name: "Room on the drive" });
+  await room.waitFor({ timeout: 5000 });
+  ok((await room.innerText()).includes("Free up at least"), "its details say how much to free up");
+  await shot("08b-short-of-space");
+  await page.getByRole("complementary", { name: "Details" }).getByRole("button", { name: "Close details" }).click();
+  await app.evaluate(() => {
+    globalThis.__vt.space.fakeFree = null;
+    return globalThis.__vt.space.check();
+  });
+  await row2.getByRole("button", { name: /^Short of space/ }).waitFor({ state: "detached", timeout: 5000 });
+  ok(true, "with room again the mark goes away");
   await row2.getByRole("button", { name: "Resume" }).click({ force: true });
   await app.evaluate((_, a) => globalThis.__vt.engine.request("add_peer", { id: a.id, peers: [["127.0.0.1", a.port]] }), { id: seed.single.id, port: seed.port });
   await until(() => row2.innerText().then((t) => /Seeding/.test(t)), 60_000, "second finished");
@@ -313,6 +344,9 @@ try {
   await until(() => app.evaluate(() => globalThis.__vt.settings.value.port === 51999), 3000, "port saved");
   await until(() => page.evaluate(() => document.body.innerText.includes("Port 51999")), 10_000, "engine listens on the new port");
   ok(true, "a new port is applied without a restart");
+  const net = await page.getByRole("region", { name: "Network" }).innerText();
+  ok(net.includes("sits behind another one"), "a router behind another router (double NAT) is noticed");
+  ok(readFileSync(join(profile, "vysetorrent.log"), "utf8").includes("router: internet side is private"), "and logged");
   await shot("10-settings");
   const layout = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   ok(layout, "nothing scrolls sideways");

@@ -26,7 +26,11 @@ import libtorrent as lt
 # session.status() is the cheapest way to read session-wide rates; it is only marked deprecated
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
+
+# peer_info::utp_socket (bit 17); the Python bindings leave this flag out
+UTP_SOCKET = int(getattr(lt.peer_info, "utp_socket", 1 << 17))
+
 TICK = 0.5  # seconds between status batches
 RESUME_EVERY = 60.0  # seconds between resume-data saves of changed torrents
 
@@ -118,8 +122,10 @@ def tuned_settings() -> dict:
         "max_peerlist_size": 4000,
         "announce_to_all_tiers": True,
         "announce_to_all_trackers": True,
-        # keep every connection busy
-        "max_out_request_queue": 1500,
+        # keep every connection busy. With request_queue_time 3 s, the queue caps one peer at
+        # about queue x 16 KiB / 3 s: 1500 stopped fast peers near 8 MB/s ("max outstanding piece
+        # requests reached" in real use); 4000 lets one go to about 21 MB/s
+        "max_out_request_queue": 4000,
         "max_allowed_in_request_queue": 2000,
         "request_queue_time": 3,
         "piece_extent_affinity": True,
@@ -488,6 +494,10 @@ class Engine:
     def cmd_resume(self, c) -> dict:
         for tid in c["ids"]:
             h = self._handle(tid)
+            # a torrent stopped by an error (a full disk, a folder it couldn't write) stays stopped
+            # until the error is cleared: Resume is how you say it's sorted
+            if h.status().errc.value() != 0:
+                h.clear_error()
             if c.get("force"):
                 h.unset_flags(lt.torrent_flags.auto_managed)
             else:
@@ -643,7 +653,7 @@ class Engine:
                 "down": p.payload_down_speed, "up": p.payload_up_speed,
                 "progress": round(p.progress, 4),
                 "encrypted": bool(fl & lt.peer_info.rc4_encrypted or fl & lt.peer_info.plaintext_encrypted),
-                "utp": bool(fl & lt.peer_info.utp_socket),
+                "utp": bool(int(fl) & UTP_SOCKET),
                 "incoming": not bool(fl & lt.peer_info.local_connection),
                 "seed": bool(fl & lt.peer_info.seed),
                 "from": [n for n, b in (("tracker", lt.peer_info.tracker), ("dht", lt.peer_info.dht),

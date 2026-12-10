@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "ele
 import type { LineProgress, Toast, VtApi } from "@shared/api";
 import { IPC } from "@shared/ipc";
 import type { UnpackSet } from "@shared/archives";
+import type { SpaceProblem } from "@shared/space";
 import type { Settings, StatusBatch, TorrentEvent, UpdateState } from "@shared/types";
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
@@ -50,6 +51,11 @@ const api: VtApi = {
     password: (id, key, password) => ipcRenderer.invoke(IPC.unpackPassword, id, key, password),
     again: (id, key) => ipcRenderer.invoke(IPC.unpackAgain, id, key),
     skip: (id, key) => ipcRenderer.invoke(IPC.unpackSkip, id, key),
+  },
+  space: {
+    get: () => ipcRenderer.invoke(IPC.spaceGet),
+    onChange: (listener) => subscribe<Record<string, SpaceProblem>>(IPC.space, listener),
+    free: (dir) => ipcRenderer.invoke(IPC.spaceFree, dir),
   },
   update: {
     get: () => ipcRenderer.invoke(IPC.updateGet),

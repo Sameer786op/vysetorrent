@@ -162,6 +162,57 @@ def test_limits_reported_and_kept(tmp_path, folder_torrent):
         assert eng.quit() == 0
 
 
+def test_peers_listed_while_downloading(tmp_path):
+    """The Peers tab: a connected peer is listed with its details (this broke on real peers once)."""
+    src = tmp_path / "src"
+    make_files(str(src), {"Slow/data.bin": 12 * MB})
+    tfile = str(tmp_path / "slow.torrent")
+    tid = make_torrent(str(src / "Slow"), tfile)
+    seeder = Seeder(tfile, str(src), upload_limit=300 * 1024)
+    eng = EngineProc(str(tmp_path / "state"))
+    try:
+        assert eng.send("add", source=tfile, path=str(tmp_path / "dl"), boost=False)["ok"]
+        eng.send("add_peer", id=tid, peers=[["127.0.0.1", seeder.port]])
+        eng.wait_torrent(tid, lambda t: t["state"] == "downloading" and t["seeds"] + t["peers"] >= 1, 20)
+        # the peer's "seed" flag comes a moment after it connects
+        deadline = time.time() + 10
+        while True:
+            r = eng.send("peers", id=tid)
+            assert r["ok"], r
+            if r["peers"] and r["peers"][0]["seed"]:
+                break
+            assert time.time() < deadline, r
+            time.sleep(0.2)
+        p = r["peers"][0]
+        assert p["ip"] == "127.0.0.1" and p["incoming"] is False and p["progress"] == 1.0
+        assert isinstance(p["utp"], bool) and isinstance(p["encrypted"], bool)
+    finally:
+        assert eng.quit() == 0
+        seeder.close()
+
+
+def test_resume_clears_an_error(tmp_path, folder_torrent):
+    """A torrent stopped by a disk error (here: its folder can't be made) goes on after Resume."""
+    s = folder_torrent
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    blocker = dest / "Show"
+    blocker.write_bytes(b"in the way")  # a file where the torrent's folder should go
+    eng = EngineProc(str(tmp_path / "state"))
+    try:
+        assert eng.send("add", source=s["tfile"], path=str(dest), boost=False)["ok"]
+        eng.send("add_peer", id=s["tid"], peers=[["127.0.0.1", s["seeder"].port]])
+        t = eng.wait_torrent(s["tid"], lambda t: t["state"] == "error", 30)
+        assert t["error"]
+        blocker.unlink()
+        assert eng.send("resume", ids=[s["tid"]])["ok"]
+        eng.send("add_peer", id=s["tid"], peers=[["127.0.0.1", s["seeder"].port]])
+        eng.wait_torrent(s["tid"], lambda t: t["complete"], 60)
+        assert filecmp.cmp(dest / "Show/ep1.mkv", os.path.join(s["src"], "Show/ep1.mkv"), shallow=False)
+    finally:
+        assert eng.quit() == 0
+
+
 def test_confirm_before_file_list_takes_everything(tmp_path, folder_torrent):
     s = folder_torrent
     dest = tmp_path / "dl"

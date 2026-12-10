@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bytes, duration, eta, mbps, parseBytes, percent, ratio, speed } from "./format";
 import { LineSplitter, parseEvent } from "./lines";
 import { findMagnet, isTorrentPath, magnetHash, magnetName, sourceFromArg } from "./magnet";
-import { REACH_GRACE_MS, reachability } from "./reach";
+import { REACH_GRACE_MS, reachability, wanKind } from "./reach";
 import type { SessionInfo } from "./types";
 
 describe("format", () => {
@@ -95,6 +95,33 @@ describe("reachability", () => {
     const r = reachability({ ...base, portmaps: [{ ok: false, via: "upnp", error: "x" }] }, REACH_GRACE_MS + 1, true);
     expect(r.state).toBe("no");
     if (r.state === "no") expect(r.fix).toContain("51413");
+  });
+  it("a router behind another one: its mapping doesn't count, and the fix says what to change", () => {
+    const s = { ...base, portmaps: [{ ok: true, via: "upnp" as const, port: 51413 }], router: "private" as const };
+    expect(reachability(s, 1000, true).state).toBe("checking");
+    const r = reachability(s, REACH_GRACE_MS + 1, true);
+    expect(r).toMatchObject({ state: "no", why: expect.stringContaining("double NAT") });
+    if (r.state === "no") expect(r.fix).toContain("bridge mode");
+    // peers getting through anyway (the box in front forwards the port) prove it
+    expect(reachability({ ...s, incoming: true }, REACH_GRACE_MS + 1, true).state).toBe("yes");
+    // a public router address: the mapping counts again
+    expect(reachability({ ...s, router: "public" }, 0, true).state).toBe("yes");
+  });
+  it("a shared provider address says to ask for a public one", () => {
+    const r = reachability({ ...base, router: "cgnat" }, REACH_GRACE_MS + 1, true);
+    expect(r).toMatchObject({ state: "no", fix: expect.stringContaining("public IP address") });
+  });
+  it("reads the router's internet address", () => {
+    expect(wanKind("192.168.1.10")).toBe("private");
+    expect(wanKind("10.20.30.40")).toBe("private");
+    expect(wanKind("172.20.0.1")).toBe("private");
+    expect(wanKind("172.32.0.1")).toBe("public");
+    expect(wanKind("100.72.1.1")).toBe("cgnat");
+    expect(wanKind("100.128.1.1")).toBe("public");
+    expect(wanKind("49.36.10.1")).toBe("public");
+    expect(wanKind("0.0.0.0")).toBe("unknown");
+    expect(wanKind("")).toBe("unknown");
+    expect(wanKind("fe80::1")).toBe("unknown");
   });
   it("a port that can't be opened is said at once", () => {
     expect(reachability({ ...base, listening: false, listen: { ok: false, port: 51413 } }, 0, true).state).toBe("no");

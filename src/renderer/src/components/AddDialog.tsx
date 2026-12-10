@@ -1,7 +1,9 @@
 import { AnimatePresence, motion } from "motion/react";
-import { File as FileIcon, FileUp, Folder, FolderOpen, Link2, Users } from "lucide-react";
+import { AlertTriangle, File as FileIcon, FileUp, Folder, FolderOpen, HardDrive, Link2, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { findArchiveSets } from "@shared/archives";
 import { bytes } from "@shared/format";
+import { SPACE_MARGIN } from "@shared/space";
 import { findMagnet, isTorrentPath, magnetName } from "@shared/magnet";
 import type { TorrentFile } from "@shared/types";
 import { actions, useApp } from "@/store";
@@ -186,7 +188,7 @@ export function AddDialog({ entry }: { entry: { key: number; source: string | nu
       {stage === "ask" && <AskSource onSource={setSource} />}
       {stage !== "ask" && (
         <div className="flex flex-col gap-4">
-          <FolderRow folder={folder} onPick={() => void pickFolder()} />
+          <FolderRow folder={folder} onPick={() => void pickFolder()} need={files ? chosenSize : null} chosen={chosen} />
           {stage === "loading" && (
             <div>
               <div className="mb-3 flex items-center gap-2 text-[13px] text-ink-2">
@@ -246,7 +248,43 @@ function FileName({ path, off }: { path: string; off: boolean }) {
   );
 }
 
-function FolderRow({ folder, onPick }: { folder: string; onPick(): void }) {
+/** how much room the folder's drive has, and whether the chosen files (and unpacking them) fit */
+function Room({ folder, need, chosen }: { folder: string; need: number | null; chosen: TorrentFile[] }) {
+  const autoUnpack = useApp((s) => s.settings?.autoUnpack ?? false);
+  const [room, setRoom] = useState<{ free: number | null; drive: string } | null>(null);
+  useEffect(() => {
+    if (!folder) return;
+    let alive = true;
+    const ask = () => void window.vt.space.free(folder).then((r) => alive && setRoom(r));
+    ask();
+    const every = setInterval(ask, 15_000);
+    return () => {
+      alive = false;
+      clearInterval(every);
+    };
+  }, [folder]);
+  const archives = useMemo(() => (autoUnpack ? findArchiveSets(chosen).reduce((n, s) => n + s.size, 0) : 0), [autoUnpack, chosen]);
+  if (!room || room.free === null) return null;
+  const { free, drive } = room;
+  let tone = "text-ink-3";
+  let text = `${drive} has ${bytes(free)} free`;
+  if (need !== null && need + SPACE_MARGIN > free) {
+    tone = "text-bad";
+    text = `Not enough room: this needs ${bytes(need)} and ${drive} has ${bytes(free)} free.`;
+  } else if (need !== null && archives > 0 && need + archives + SPACE_MARGIN > free) {
+    tone = "text-warn";
+    text = `Room to download it, but not to unpack it afterwards: that needs about ${bytes(archives)} more. ${drive} has ${bytes(free)} free.`;
+  }
+  const alarm = tone !== "text-ink-3";
+  return (
+    <div className={cx("mt-1 flex items-start gap-1.5 text-[12px] leading-snug", tone)} aria-live="polite" aria-label="Room on the drive">
+      {alarm ? <AlertTriangle className="mt-px size-3.5 shrink-0" /> : <HardDrive className="mt-px size-3.5 shrink-0" />}
+      <span>{text}</span>
+    </div>
+  );
+}
+
+function FolderRow({ folder, onPick, need, chosen }: { folder: string; onPick(): void; need: number | null; chosen: TorrentFile[] }) {
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-line bg-black/20 px-3.5 py-2.5">
       <Folder className="size-4 shrink-0 text-ink-3" />
@@ -255,6 +293,7 @@ function FolderRow({ folder, onPick }: { folder: string; onPick(): void }) {
         <div className="truncate text-[13px] text-ink-2" title={folder}>
           {folder}
         </div>
+        <Room folder={folder} need={need} chosen={chosen} />
       </div>
       <Button size="sm" variant="line" icon={<FolderOpen className="size-3.5" />} onClick={onPick}>
         Change

@@ -1,8 +1,9 @@
 import { AnimatePresence, motion } from "motion/react";
-import { AlertTriangle, ArrowDown, ArrowUp, Clock, FolderOpen, KeyRound, Magnet, PackageOpen, Pause, Play, Plus, Search, Trash2, Users } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Clock, FolderOpen, HardDrive, KeyRound, Magnet, PackageOpen, Pause, Play, Plus, Search, Trash2, Users } from "lucide-react";
 import { memo, useEffect, useMemo } from "react";
 import { unpackSummary, type UnpackSet, type UnpackSummary } from "@shared/archives";
 import { speed } from "@shared/format";
+import { spaceWords, type SpaceProblem } from "@shared/space";
 import type { Torrent } from "@shared/types";
 import { Details } from "@/components/Details";
 import { Bar, Button, Empty, IconButton, cx, softSpring } from "@/components/ui";
@@ -105,6 +106,7 @@ const Row = memo(function Row({ t, selected }: { t: Torrent; selected: boolean }
   const paused = t.state === "paused" || t.state === "stopped";
   const moving = t.state === "downloading" && t.down > 0;
   const sets = useApp((s) => s.unpack[t.id]);
+  const room = useApp((s) => s.space[t.id]);
   const u = unpackSummary(sets);
   const unpacking = u?.label === "Unpacking";
   return (
@@ -146,7 +148,10 @@ const Row = memo(function Row({ t, selected }: { t: Torrent; selected: boolean }
             ) : (
               <>
                 <span className={cx("shrink-0 font-semibold", t.state === "error" ? "text-bad" : t.state === "pending" ? "text-warn" : "text-ink-2")}>{STATE_LABEL[t.state]}</span>
-                <AnimatePresence initial={false}>{u && <UnpackChip key={u.label} id={t.id} u={u} sets={sets} />}</AnimatePresence>
+                <AnimatePresence initial={false}>
+                  {room && <SpaceChip key={`space-${room.kind}`} t={t} p={room} />}
+                  {u && <UnpackChip key={u.label} id={t.id} u={u} sets={sets} />}
+                </AnimatePresence>
                 <span className="truncate">{progressLine(t)}</span>
               </>
             )}
@@ -187,6 +192,31 @@ const CHIP = {
   muted: { cls: "border-line text-ink-3", icon: <Clock className="size-3" /> },
   holo: { cls: "border-line text-holo-1", icon: <PackageOpen className="size-3" /> },
 };
+
+/** the drive is short of room for this download, or for unpacking it: opens its details */
+function SpaceChip({ t, p }: { t: Torrent; p: SpaceProblem }) {
+  const w = spaceWords(p, t.name);
+  const look = p.kind === "download" ? CHIP.bad : { ...CHIP.warn, icon: <HardDrive className="size-3" /> };
+  return (
+    <motion.button
+      type="button"
+      initial={{ opacity: 0, scale: 0.85 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.85 }}
+      transition={softSpring}
+      onClick={(e) => {
+        e.stopPropagation();
+        actions.select(t.id);
+      }}
+      title={w.body}
+      aria-label={`${w.label}: ${w.body}`}
+      className={cx("flex shrink-0 items-center gap-1 rounded-full border px-2 py-px text-[11px] font-semibold transition-colors hover:brightness-125", look.cls)}
+    >
+      {look.icon}
+      {w.label}
+    </motion.button>
+  );
+}
 
 /** what unpacking did, as a small button: open the folder, give the password, or see why */
 function UnpackChip({ id, u, sets }: { id: string; u: UnpackSummary; sets: UnpackSet[] | undefined }) {

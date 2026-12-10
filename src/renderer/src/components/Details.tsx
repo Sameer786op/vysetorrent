@@ -1,8 +1,9 @@
 import { motion } from "motion/react";
-import { ArrowDown, ArrowUp, Copy, FolderOpen, Gauge, KeyRound, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Copy, FolderOpen, Gauge, HardDrive, KeyRound, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UnpackSet } from "@shared/archives";
 import { bytes, duration, percent, ratio, speed } from "@shared/format";
+import { spaceWords } from "@shared/space";
 import type { Peer, Torrent, TorrentFile, Tracker } from "@shared/types";
 import { STATE_LABEL, fraction, tone } from "@/lib/look";
 import { joinPath } from "@/pages/Downloads";
@@ -180,10 +181,33 @@ function ArchiveRow({ id, s }: { id: string; s: UnpackSet }) {
   );
 }
 
+/** the drive is short of room for this download, or for unpacking it afterwards */
+function RoomNotice({ t }: { t: Torrent }) {
+  const p = useApp((s) => s.space[t.id]);
+  if (!p) return null;
+  const w = spaceWords(p, t.name);
+  const bad = p.kind === "download";
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: -6 }}
+      animate={{ opacity: 1, y: 0 }}
+      aria-label="Room on the drive"
+      className={cx("flex gap-3 rounded-2xl border p-3.5", bad ? "border-bad/30 bg-bad/8" : "border-warn/30 bg-warn/8")}
+    >
+      {bad ? <AlertTriangle className="mt-0.5 size-4 shrink-0 text-bad" /> : <HardDrive className="mt-0.5 size-4 shrink-0 text-warn" />}
+      <div className="min-w-0">
+        <div className={cx("text-[13.5px] font-semibold", bad ? "text-bad" : "text-warn")}>{w.title}</div>
+        <div className="mt-1 text-[12.5px] leading-snug text-ink-2">{w.body}</div>
+      </div>
+    </motion.section>
+  );
+}
+
 function Overview({ t, samples }: { t: Torrent; samples: { down: number; up: number }[] }) {
   const f = fraction(t);
   return (
     <div className="flex flex-col gap-4">
+      <RoomNotice t={t} />
       <div className="rounded-2xl border border-line bg-black/20 p-4">
         <div className="flex items-end justify-between">
           <div className="font-display text-3xl font-semibold tabular-nums">{percent(f)}</div>

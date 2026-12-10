@@ -8,7 +8,8 @@ import { IPC } from "@shared/ipc";
 import { limitsNow, seedingGoalReached, type GoalReached } from "@shared/limits";
 import { ratio as ratioText, duration } from "@shared/format";
 import { sourceFromArg } from "@shared/magnet";
-import type { AddRequest, EngineState, Reply, SessionInfo, Settings, StatusBatch, Torrent } from "@shared/types";
+import { driveOf } from "@shared/space";
+import type { AddRequest, EngineState, Reply, RouterKind, SessionInfo, Settings, StatusBatch, Torrent } from "@shared/types";
 import { boostList, refreshBoost } from "./boost";
 import { broadcast } from "./broadcast";
 import { EngineHost } from "./engine";
@@ -17,6 +18,8 @@ import { measureLine } from "./speedtest";
 import { data, flushAll, settings } from "./store";
 import { planTrash, runTrash, strangers } from "./trash";
 import { AppTray } from "./tray";
+import { routerKind } from "./router";
+import { SpaceGuard } from "./space";
 import { Unpacker } from "./unpack";
 import { check as checkUpdates, initUpdates, installNow, startedByUpdate, updateState } from "./updater";
 
@@ -97,6 +100,7 @@ engine.on("state", (s: EngineState) => {
 engine.on("status", (torrents, session) => {
   latest = { torrents, session };
   pushStatus();
+  space.statusChanged(torrents);
   checkSeedingGoals();
   trashSpentArchives();
 });
@@ -165,8 +169,32 @@ engine.on("event", (ev) => {
   if (type === "metadata" || type === "finished" || type === "error" || type === "moved") broadcast(IPC.event, ev);
 });
 
+// ------------------------------------------------------------------ the router
+
+let router: RouterKind = "unknown";
+let routerBusy = false;
+
+/** asks the router what internet address it has (double NAT or not). Tests pretend with
+ * VT_FAKE_ROUTER, and a test profile never asks the real router */
+async function checkRouter(): Promise<void> {
+  const test = !!process.env.VT_USER_DATA;
+  const fake = test ? process.env.VT_FAKE_ROUTER : undefined;
+  if ((test && !fake) || routerBusy) return;
+  routerBusy = true;
+  try {
+    const kind = fake ? (fake as RouterKind) : await routerKind().catch(() => "unknown" as const);
+    if (kind === router) return;
+    router = kind;
+    log(`router: internet side is ${kind}${kind === "private" ? " (another router in front: double NAT)" : kind === "cgnat" ? " (provider's shared address)" : ""}`);
+    pushStatus();
+  } finally {
+    routerBusy = false;
+  }
+}
+
 function pushStatus(): void {
-  const batch: StatusBatch = { torrents: latest.torrents, session: latest.session, engine: engine.state };
+  const session = latest.session ? { ...latest.session, router } : null;
+  const batch: StatusBatch = { torrents: latest.torrents, session, engine: engine.state };
   let down = 0;
   let up = 0;
   let active = 0;
@@ -234,6 +262,20 @@ const unpacker = new Unpacker({
 });
 
 /** locked archives already told about, so a wrong password doesn't bring the news again */
+const space = new SpaceGuard({
+  torrents: () => latest.torrents,
+  autoUnpack: () => settings.value.autoUnpack,
+  files: async (id) => {
+    if (!engine.ready) return null;
+    const r = await engine.request("files", { id });
+    return r.ok && r.files ? (r.files as FileLike[]) : null;
+  },
+  resume: (ids) => engine.request("resume", { ids }),
+  toast: (t) => toast(t),
+  changed: (all) => broadcast(IPC.space, all),
+  log,
+});
+
 const toldLocked = new Set<string>();
 
 function onUnpacked(id: string, sets: UnpackSet[]): void {
@@ -439,6 +481,8 @@ function registerIpc(): void {
     engine: engine.state,
     downloads: app.getPath("downloads"),
   }));
+  ipcMain.handle(IPC.spaceGet, () => space.current());
+  ipcMain.handle(IPC.spaceFree, async (_e, dir: string) => ({ free: await space.free(String(dir)), drive: driveOf(String(dir)) }));
   ipcMain.handle(IPC.updateGet, () => updateState());
   ipcMain.on(IPC.updateCheck, () => checkUpdates());
   ipcMain.on(IPC.updateInstall, () => void installNow("asked"));
@@ -598,6 +642,12 @@ if (gotLock) {
     createWindow();
     engine.start();
     for (const s of sourcesFrom(process.argv)) offer(s);
+    space.start();
+    // the router is asked shortly after start, every few hours, and after the PC wakes up (it
+    // may be on another network then)
+    setTimeout(() => void checkRouter(), 8000).unref();
+    setInterval(() => void checkRouter(), 6 * 3600_000).unref();
+    powerMonitor.on("resume", () => setTimeout(() => void checkRouter(), 20_000).unref());
     initUpdates({
       hidden: () => !win || win.isDestroyed() || !win.isVisible(),
       quiet: () =>
@@ -626,5 +676,5 @@ if (gotLock) {
 
 // test hooks: development builds, and a packed build started on a throwaway test profile
 if (!app.isPackaged || process.env.VT_USER_DATA) {
-  (globalThis as Record<string, unknown>).__vt = { engine, settings, data, offer, unpacker, latest: () => latest };
+  (globalThis as Record<string, unknown>).__vt = { engine, settings, data, offer, unpacker, space, latest: () => latest };
 }

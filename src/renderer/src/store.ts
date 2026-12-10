@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { Toast } from "@shared/api";
 import type { UnpackSet } from "@shared/archives";
+import type { SpaceProblem } from "@shared/space";
 import type { EngineState, SessionInfo, Settings, Torrent, UpdateState } from "@shared/types";
 
 export type Filter = "all" | "downloading" | "seeding" | "done" | "paused" | "problems";
@@ -50,6 +51,8 @@ interface State {
   asking: { id: string; key: string } | null;
   /** new versions from GitHub */
   update: UpdateState | null;
+  /** downloads that won't fit on their drive, or won't have room to unpack */
+  space: Record<string, SpaceProblem>;
 }
 
 export const useApp = create<State>(() => ({
@@ -70,6 +73,7 @@ export const useApp = create<State>(() => ({
   unpack: {},
   asking: null,
   update: null,
+  space: {},
 }));
 
 const push = (list: Sample[], s: Sample): Sample[] => {
@@ -149,6 +153,8 @@ export function connect(): void {
   window.vt.unpack.onUpdate((unpack) => useApp.setState({ unpack }));
   window.vt.app.onToast((t) => actions.toast(t));
   void window.vt.update.get().then((update) => useApp.setState({ update }));
+  void window.vt.space.get().then((space) => useApp.setState({ space }));
+  window.vt.space.onChange((space) => useApp.setState({ space }));
   window.vt.update.onChange((update) => useApp.setState({ update }));
   window.vt.app.onAdd((source) => actions.add(source));
   window.vt.app.onNavigate((to) => {

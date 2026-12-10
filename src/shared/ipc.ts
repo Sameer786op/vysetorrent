@@ -40,6 +40,10 @@ export const IPC = {
   updateCheck: "update:check",
   updateInstall: "update:install",
 
+  space: "space",
+  spaceGet: "space:get",
+  spaceFree: "space:free",
+
   lineTest: "line:test",
   lineProgress: "line:progress",
 

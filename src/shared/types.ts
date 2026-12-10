@@ -71,7 +71,13 @@ export interface SessionInfo {
   profile: "tuned" | "default";
   /** the app-wide limits the engine has now, bytes/s (0 = none) */
   limits?: { down: number; up: number };
+  /** what kind of internet address the router has (the app asks it over UPnP) */
+  router?: RouterKind;
 }
+
+/** public: the router is on the internet. private: another router sits in front of it (double
+ * NAT). cgnat: the provider shares one address between customers. unknown: no answer */
+export type RouterKind = "public" | "private" | "cgnat" | "unknown";
 
 export interface StatusBatch {
   torrents: Torrent[];
