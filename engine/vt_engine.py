@@ -24,10 +24,15 @@ from urllib.parse import urlsplit
 
 import libtorrent as lt
 
+# python -I leaves the script's own folder off the path; the packed engine has its modules built in
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from webboost import WebBoost  # noqa: E402
+
 # session.status() is the cheapest way to read session-wide rates; it is only marked deprecated
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 
 # peer_info::utp_socket (bit 17); the Python bindings leave this flag out
 UTP_SOCKET = int(getattr(lt.peer_info, "utp_socket", 1 << 17))
@@ -242,6 +247,11 @@ class Engine:
         self.trouble_since: dict[str, float] = {}
         # what each tracker last said, so the log gets it once (tid, host) -> (reason, when)
         self.tracker_said: dict[tuple[str, str], tuple[str, float]] = {}
+        # web links fetched with several requests at once (webboost.py)
+        self.web = WebBoost(log, f"VyseTorrent/{VERSION}", allow_local=local_only)
+        # finished downloads whose last pieces are still on their way to disk: "finished" (which
+        # starts unpacking) waits for libtorrent's write buffer to empty
+        self.flushing: dict[str, float] = {}
 
         params = lt.session_params()
         sess_file = os.path.join(state_dir, "session.dat")
@@ -385,7 +395,9 @@ class Engine:
         if state == "queued" and complete:
             state = "seeding"  # a finished torrent waiting for a seed slot
         live = st.num_peers > 0 and not paused
-        trouble = self._trouble(tid) if state in ("downloading", "metadata") and st.num_peers == 0 else self._no_trouble(tid)
+        web = self.web.rate(tid)
+        stuck = state in ("downloading", "metadata") and st.num_peers == 0 and not self.web.helping(tid)
+        trouble = self._trouble(tid) if stuck else self._no_trouble(tid)
         dead = self._dead_links(tid) if not complete and tid in self.web_fail else None
         return {
             **({"trouble": trouble} if trouble else {}),
@@ -399,7 +411,7 @@ class Engine:
             "total": m.get("total", 0),
             "files": m.get("files", 0),
             # a torrent with no connections isn't ticked, so libtorrent keeps its last rates
-            "down": st.download_payload_rate if live else 0,
+            "down": (st.download_payload_rate if live else 0) + int(web),
             "up": st.upload_payload_rate if live else 0,
             "seeds": st.num_seeds,
             "peers": max(0, st.num_peers - st.num_seeds),
@@ -415,7 +427,7 @@ class Engine:
             "queue": st.queue_position,
             "hasMeta": st.has_metadata,
             "incoming": st.has_incoming,
-            "connections": st.num_connections,
+            "connections": st.num_connections + self.web.connections(tid),
             "availability": round(st.distributed_copies, 3) if st.distributed_copies >= 0 else -1,
             "complete": complete,
             "downLimit": int(getattr(st, "download_limit", -1)),
@@ -670,6 +682,8 @@ class Engine:
         self.swap_due.discard(tid)
         self.boosted.pop(tid, None)
         self.web_fail.pop(tid, None)
+        self.web.forget(tid)
+        self.flushing.pop(tid, None)
         self._no_trouble(tid)
         self._save_extra()
         try:
@@ -808,6 +822,7 @@ class Engine:
                                          ("pex", lt.peer_info.pex), ("lsd", lt.peer_info.lsd))
                          if src & b],
             })
+        out.extend(self.web.peers(c["id"]))
         out.sort(key=lambda p: -(p["down"] + p["up"]))
         return {"ok": True, "peers": out}
 
@@ -923,10 +938,11 @@ class Engine:
 
     def session_summary(self) -> dict:
         st = self.ses.status()
+        web = int(self.web.total_rate())
         return {
-            "down": st.payload_download_rate,
+            "down": st.payload_download_rate + web,
             "up": st.payload_upload_rate,
-            "downAll": st.download_rate,
+            "downAll": st.download_rate + web,
             "upAll": st.upload_rate,
             "dhtNodes": st.dht_nodes,
             "port": self.ses.listen_port(),
@@ -997,9 +1013,14 @@ class Engine:
                 log(f"{tid[:8]}: finished? not yet ({st.total_wanted_done} of {st.total_wanted})")
                 return
             log(f"{tid[:8]}: finished")
-            emit("finished", id=tid, name=self.meta.get(tid, {}).get("name", ""), path=a.handle.save_path())
+            self.flushing[tid] = time.time()
+            a.handle.flush_cache()
             a.handle.save_resume_data(lt.torrent_handle.save_info_dict)
             self.resume_outstanding += 1
+        elif isinstance(a, lt.cache_flushed_alert):
+            tid = hid(a.handle.info_hashes())
+            if self.flushing.pop(tid, None) is not None:
+                self._emit_finished(tid)
         elif isinstance(a, lt.torrent_checked_alert):
             tid = hid(a.handle.info_hashes())
             if tid in self.refetching:
@@ -1045,6 +1066,8 @@ class Engine:
             if last is None or last[0] != reason or now - last[1] > 1800:
                 self.tracker_said[key] = (reason, now)
                 log(f"{tid[:8]}: tracker {key[1]} says: {reason}")
+        elif isinstance(a, lt.hash_failed_alert):
+            self.web.hash_failed(self, hid(a.handle.info_hashes()), int(a.piece_index))
         elif isinstance(a, lt.url_seed_alert):
             # a web link that failed: what it answered ("410 Gone"), kept until it is replaced
             tid = hid(a.handle.info_hashes())
@@ -1052,6 +1075,21 @@ class Engine:
             if self.web_fail.get(tid, {}).get(a.server_url()) != msg:
                 log(f"{tid[:8]}: web link on {host_of(a.server_url())} failed: {msg}")
             self.web_fail.setdefault(tid, {})[a.server_url()] = msg
+
+    def _emit_finished(self, tid: str) -> None:
+        h = self.handles.get(tid)
+        if h is None or not h.is_valid():
+            return
+        emit("finished", id=tid, name=self.meta.get(tid, {}).get("name", ""), path=h.save_path())
+
+    def _flush_overdue(self) -> None:
+        """A flush that never says it's done doesn't hold "finished" back for long."""
+        now = time.time()
+        for tid, at in list(self.flushing.items()):
+            if now - at > 20:
+                del self.flushing[tid]
+                log(f"{tid[:8]}: disk flush took over 20 s")
+                self._emit_finished(tid)
 
     # ---- loop
 
@@ -1063,6 +1101,7 @@ class Engine:
 
     def shutdown(self) -> None:
         self.stopping = True
+        self.web.stop_all()
         self.ses.pause()
         for h in list(self.handles.values()):
             if h.is_valid():
@@ -1108,16 +1147,20 @@ class Engine:
             try:
                 if now >= next_tick:
                     # send what the last update brought, then ask for the next one
+                    self.web.tick(self)
                     self.emit_status()
                     self.ses.post_torrent_updates()
                     if self.pending:
                         self._note_peers()
                     next_tick = now + TICK
+                if self.flushing:
+                    self._flush_overdue()
                 if now >= next_resume:
                     self.save_changed()
                     next_resume = now + RESUME_EVERY
                 self.ses.wait_for_alert(50)
                 self.handle_alerts()
+                self.web.drain(self)
                 if self.swap_due:
                     self._swap_checked()
             except Exception:

@@ -29,6 +29,12 @@ driven with settings tuned for speed.
 - **More peers:** DHT, peer exchange, local discovery, uTP and TCP, encryption to get past
   internet providers that slow BitTorrent, and an optional tracker boost (a daily-checked list of
   working public trackers, added to public torrents only; private torrents are never touched).
+- **Faster web links:** a torrent with a web link (a site's direct download link inside the
+  `.torrent`) is fetched with 8 requests at once instead of libtorrent's one. Some sites serve
+  these links through a proxy where one request crawls at a few KB/s while the next runs at MB/s;
+  a request that crawls is dropped and asked again from where it got to, so the slow ones are
+  replaced and the fast ones kept. Every piece is still checked against the torrent's hashes. It
+  steps aside while a speed limit is on.
 - **Tuned engine:** more connections, a faster connect rate, deep request queues (one fast peer
   can send about 21 MB/s), rate-based upload slots, piece-extent affinity, and disk threads sized
   to your PC.
@@ -150,7 +156,8 @@ gh release create "v$v" --title "Vyse Torrent $v" --notes "What changed" \
 ## Layout
 
 - `engine/vt_engine.py`: the torrent engine. libtorrent driven over JSON lines on stdin/stdout;
-  the networking, disk and hashing run on libtorrent's own threads. `engine/tests` holds the swarm
+  the networking, disk and hashing run on libtorrent's own threads. `engine/webboost.py` fetches
+  web links with several requests at once and hands the pieces to libtorrent. `engine/tests` holds the swarm
   tests and the local seeder the e2e test uses; `bench.py` and `bench_disk.py` compare settings
   and disk back-ends on real torrents.
 - `src/main`: Electron main process. The engine host that restarts it if it stops (`engine.ts`),

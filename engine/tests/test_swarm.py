@@ -442,3 +442,104 @@ def test_refresh_a_public_torrent_keeps_its_old_links(tmp_path):
     finally:
         assert eng.quit() == 0
         site.close()
+
+
+def test_web_link_boost_beats_a_crawling_link(tmp_path):
+    """A private torrent whose only source is a web link where two requests in three crawl at
+    4 KB/s: one libtorrent connection would take hours; the boost drops the crawling requests,
+    asks again, and the download finishes byte-identical. The link's token never reaches the log."""
+    from swarm import WebSeedSite, relink
+    src = tmp_path / "src"
+    make_files(str(src), {"Big Pack.bin": 48 * MB})
+    base = str(tmp_path / "base.torrent")
+    tid = make_torrent(str(src / "Big Pack.bin"), base, piece=1 * MB, private=True)
+    site = WebSeedSite(str(src), crawl=3)
+    linked = str(tmp_path / "linked.torrent")
+    relink(base, linked, "http://127.0.0.1:1/announce?passkey=secret1", [site.url("/files/Big%20Pack.bin?token=secret2")])
+    dest = tmp_path / "dl"
+    eng = EngineProc(str(tmp_path / "state"))
+    try:
+        t0 = time.time()
+        assert eng.send("add", source=linked, path=str(dest))["ok"]
+        t = eng.wait_torrent(tid, lambda t: t["down"] > 0 and t["done"] > 0, 30)
+        assert "trouble" not in t
+        web = [p for p in eng.send("peers", id=tid)["peers"] if p["from"] == ["web"]]
+        assert len(web) == 1 and web[0]["ip"] == "127.0.0.1" and web[0]["client"].startswith("Web link"), web
+        eng.wait("finished", 90)
+        took = time.time() - t0
+        assert filecmp.cmp(dest / "Big Pack.bin", src / "Big Pack.bin", shallow=False)
+        assert site.crawled > 0, "the site never crawled: the test proves nothing"
+        assert took < 90, took
+        done = eng.wait_torrent(tid, lambda t: t["complete"], 10)
+        assert done["down"] == 0 or done["state"] == "seeding"
+        log = "".join(eng.stderr)
+        assert "web link boost on 127.0.0.1" in log, log
+        assert "secret" not in log and "/files/" not in log, log
+    finally:
+        assert eng.quit() == 0
+        site.close()
+
+
+def test_web_link_boost_folder_link_and_skipped_file(tmp_path, folder_torrent):
+    """A folder torrent from a folder web link (url ending in /): pieces that span two files come
+    out right, and a skipped file isn't fetched in full."""
+    from swarm import WebSeedSite, relink
+    s = folder_torrent
+    site = WebSeedSite(s["src"], crawl=3)
+    linked = str(tmp_path / "linked.torrent")
+    relink(s["tfile"], linked, "http://127.0.0.1:1/announce", [site.url("/files/")])
+    dest = tmp_path / "dl"
+    eng = EngineProc(str(tmp_path / "state"))
+    try:
+        pv = eng.send("preview", source=linked)
+        prios = [0] * len(pv["files"])
+        for f in pv["files"]:
+            prios[f["i"]] = 0 if f["path"].endswith("ep2.mkv") else 4
+        assert eng.send("add", source=linked, path=str(dest), priorities=prios, boost=False)["ok"]
+        eng.wait("finished", 60)
+        assert filecmp.cmp(dest / "Show/ep1.mkv", os.path.join(s["src"], "Show/ep1.mkv"), shallow=False)
+        assert filecmp.cmp(dest / "Show/notes.txt", os.path.join(s["src"], "Show/notes.txt"), shallow=False)
+        ep2 = dest / "Show/ep2.mkv"
+        assert not ep2.exists() or not filecmp.cmp(ep2, os.path.join(s["src"], "Show/ep2.mkv"), shallow=False)
+        assert "web link boost on 127.0.0.1" in "".join(eng.stderr)
+    finally:
+        assert eng.quit() == 0
+        site.close()
+
+
+def test_web_link_boost_waits_while_a_limit_is_on(tmp_path):
+    """With a download limit libtorrent keeps it (its own connections only); without one, the
+    boost starts. A paused download stops it."""
+    from swarm import WebSeedSite, relink
+    src = tmp_path / "src"
+    make_files(str(src), {"lim.bin": 24 * MB})
+    base = str(tmp_path / "base.torrent")
+    tid = make_torrent(str(src / "lim.bin"), base, piece=1 * MB)
+    # libtorrent alone crawls here, and its session limit skips 127.0.0.1: only the boost is read
+    site = WebSeedSite(str(src), crawl=3)
+    linked = str(tmp_path / "linked.torrent")
+    relink(base, linked, "http://127.0.0.1:1/announce", [site.url("/files/lim.bin")])
+    eng = EngineProc(str(tmp_path / "state"))
+    try:
+        eng.send("apply", settings={"down": 100 * 1024})
+        assert eng.send("add", source=linked, path=str(tmp_path / "dl"), boost=False, paused=True)["ok"]
+        eng.send("limits", ids=[tid], down=50 * 1024)
+        eng.send("resume", ids=[tid])
+        time.sleep(3)
+        eng.send("apply", settings={"down": 0})  # its own limit still holds it
+        time.sleep(3)
+        assert "web link boost" not in "".join(eng.stderr)
+        assert not [p for p in eng.send("peers", id=tid)["peers"] if p["from"] == ["web"]]
+        eng.send("limits", ids=[tid], down=0)
+        eng.wait_torrent(tid, lambda t: t["down"] > 0, 15)
+        assert "web link boost on 127.0.0.1" in "".join(eng.stderr)
+        eng.send("pause", ids=[tid])
+        eng.wait_torrent(tid, lambda t: t["state"] == "paused", 10)
+        time.sleep(1.5)
+        assert not [p for p in eng.send("peers", id=tid)["peers"] if p["from"] == ["web"]]
+        eng.send("resume", ids=[tid])
+        eng.wait("finished", 60)
+        assert filecmp.cmp(tmp_path / "dl" / "lim.bin", src / "lim.bin", shallow=False)
+    finally:
+        assert eng.quit() == 0
+        site.close()

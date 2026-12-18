@@ -205,6 +205,85 @@ class FakeSite:
         self.srv.shutdown()
 
 
+class WebSeedSite:
+    """A web link on 127.0.0.1 serving a folder's files with byte ranges (/files/<path>), like a
+    site's download proxy. With crawl=n, all but every n-th request crawl at crawl_rate bytes/s
+    (the right bytes, slowly), as some proxies do. /gone/... answers 410."""
+
+    def __init__(self, root: str, crawl: int = 0, crawl_rate: int = 4096):
+        import http.server
+        from urllib.parse import unquote
+        site = self
+        self.root = root
+        self.crawl = crawl
+        self.count = 0
+        self.crawled = 0
+        self.lock = threading.Lock()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                path = unquote(self.path.split("?")[0])
+                if path.startswith("/gone/"):
+                    return self._plain(410, b"Gone: this link has expired")
+                file = os.path.join(site.root, *path[len("/files/"):].split("/"))
+                if not path.startswith("/files/") or not os.path.isfile(file):
+                    return self._plain(404, b"Not found")
+                size = os.path.getsize(file)
+                start, end = 0, size - 1
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    a, _, b = rng[6:].partition("-")
+                    start, end = int(a), min(size - 1, int(b) if b else size - 1)
+                with site.lock:
+                    n = site.count
+                    site.count += 1
+                    slow = bool(site.crawl) and n % site.crawl != 0
+                    site.crawled += int(slow)
+                self.send_response(206 if rng else 200)
+                if rng:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(end - start + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                step = 2048 if slow else 256 * 1024
+                try:
+                    with open(file, "rb") as f:
+                        f.seek(start)
+                        left = end - start + 1
+                        while left > 0:
+                            data = f.read(min(step, left))
+                            self.wfile.write(data)
+                            left -= len(data)
+                            if slow:
+                                time.sleep(step / crawl_rate)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    self.close_connection = True
+
+            def _plain(self, code: int, body: bytes):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+        self.srv = Server(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def close(self) -> None:
+        self.srv.shutdown()
+
+
 def relink(torrent_file: str, out_file: str, announce: str, web: list[str]) -> None:
     """The same torrent (same id) with other trackers and web links, as a site hands out afresh."""
     with open(torrent_file, "rb") as f:
