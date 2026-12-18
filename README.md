@@ -1,6 +1,13 @@
 # Vyse Torrent
 
-A fast torrent app for Windows, tuned for speed out of the box.
+A fast torrent app for Windows, tuned for speed out of the box. Free and open source (MIT), with
+no account, no telemetry and no ads.
+
+**[Download for Windows](https://github.com/Sameer786op/vysetorrent/releases/latest)** (Windows 10
+or 11, 64-bit): get `VyseTorrent-Setup-<version>.exe` from the latest release and run it. It
+keeps itself up to date after that. More in [Install](#install).
+
+![Vyse Torrent: the downloads list with a finished download's details and speed graph](docs/screenshot.png)
 
 No torrent app can download faster than the people sharing a file can upload, or faster than your
 internet line. What makes one app slower than another is almost always the same few things: how
@@ -84,6 +91,9 @@ Besides peers and trackers of the torrents you add:
 - `github.com` for updates.
 
 There is no account, no telemetry and no ads.
+
+Vyse Torrent is a tool for sharing files. Use it for files you have the right to download and
+share.
 
 ## Building from source
 
